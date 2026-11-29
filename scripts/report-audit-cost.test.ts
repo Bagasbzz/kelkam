@@ -126,3 +126,75 @@ test("auditor akhir diberi ruang output 8.000 agar JSON vonis tidak terpotong", 
   assert.equal(verdict.aiUnavailable, false);
   assert.equal(maxTokens, 8000);
 });
+
+type Choice = { finish_reason?: string; message: { content: string } };
+function reviewWithAnswer(choice: Choice, completionTokens = 8000) {
+  const prompts: string[] = [];
+  const review = load<typeof Review>("../src/lib/report/final-review.ts", {
+    "@/lib/ai/client": { ...client, aiClient: { chat: { completions: { create: async (request: Request) => {
+      prompts.push(request.messages[0].content);
+      return { usage: { total_tokens: 40_000, completion_tokens: completionTokens }, choices: [choice] };
+    } } } } },
+    "@/lib/ai/guard": guard, "@/lib/report/generate-report": report, "@/lib/report/report-intent": intent,
+  });
+  const events: string[] = [];
+  const run = () => review.reviewReport(project, { chapters: [{ title: "Pendahuluan", content: clean, placeholder: false }, { title: "Metode", content: clean.replace("Pendahuluan", "Metode"), placeholder: false }], round: 1, localIssues: [], onEvent: (message) => events.push(message) });
+  return { review, run, events, prompts };
+}
+
+const issue = (bab: string, tingkat: string, masalah: string) => ({ bab, tingkat, masalah, perbaikan: "Perbaiki." });
+
+test("prompt auditor akhir membatasi jumlah dan panjang temuan", async () => {
+  const { run, prompts } = reviewWithAnswer({ finish_reason: "stop", message: { content: '{"vonis":"lulus","ringkasan":"Rapi.","masalah":[]}' } });
+  await run();
+  assert.match(prompts[0], /Paling banyak 10 masalah/);
+  assert.match(prompts[0], /200 karakter/);
+  assert.match(prompts[0], /Karakter pertama jawaban adalah "\{"/);
+});
+
+test("JSON vonis yang terpotong: temuan yang sudah lengkap tetap dipakai", async () => {
+  const full = JSON.stringify({ vonis: "perbaiki", ringkasan: "Ada \"masalah\" {penting}.", masalah: [issue("Metode", "berat", "Metode Waterfall {tahap} tidak disebut."), issue("Pendahuluan", "sedang", "Latar belakang dangkal.")] });
+  const cut = full.slice(0, full.indexOf("Latar belakang") + 5);
+  const { review, run, events } = reviewWithAnswer({ finish_reason: "length", message: { content: cut } });
+
+  const parsed = review.parseVerdictJson(cut);
+  assert.ok(parsed);
+  assert.equal(parsed.truncated, true);
+  assert.equal(parsed.data.vonis, "perbaiki");
+  assert.equal(parsed.data.ringkasan, "Ada \"masalah\" {penting}.");
+  assert.equal((parsed.data.masalah as unknown[]).length, 1);
+
+  const verdict = await run();
+  assert.equal(verdict.aiUnavailable, false);
+  assert.equal(verdict.verdict, "perbaiki");
+  const auditor = verdict.issues.filter((item) => item.origin === "auditor");
+  assert.equal(auditor[0].chapter, "Metode");
+  assert.equal(auditor[0].severity, "berat");
+  assert.match(auditor[0].problem, /Waterfall \{tahap\}/);
+  assert.ok(auditor.some((item) => /terpotong/.test(item.problem) && item.severity === "ringan"));
+  assert.ok(events.some((event) => /terpotong \(finish_reason=length/.test(event) && /1 temuan lengkap/.test(event)), events.join("\n"));
+});
+
+test("JSON utuh tidak ditandai terpotong; temuan lebih dari 10 dipangkas", async () => {
+  const many = Array.from({ length: 14 }, (_, i) => issue("Metode", "ringan", `Ketik kecil ${i + 1}.`));
+  const { review, run } = reviewWithAnswer({ finish_reason: "stop", message: { content: "```json\n" + JSON.stringify({ vonis: "lulus", ringkasan: "Rapi.", masalah: many }) + "\n```" } });
+  assert.equal(review.parseVerdictJson('{"vonis":"lulus","masalah":[]}')?.truncated, false);
+  const verdict = await run();
+  assert.equal(verdict.verdict, "lulus");
+  assert.equal(verdict.issues.length, 10);
+});
+
+test("jawaban terpotong tanpa satu temuan lengkap: gagal dengan penyebab di log", async () => {
+  const answer = '{"vonis":"perbaiki","ringkasan":"Banyak masalah.","masalah":[{"bab":"Metode","tingkat":"berat","masalah":"Metode tidak';
+  const { review, run, events } = reviewWithAnswer({ finish_reason: "length", message: { content: answer } });
+  assert.equal(review.parseVerdictJson(answer), null);
+  assert.equal(review.parseVerdictJson("Maaf, saya tidak bisa."), null);
+  const verdict = await run();
+  assert.equal(verdict.aiUnavailable, true);
+  const log = events.find((event) => event.startsWith("Auditor AI tidak tersedia")) ?? "";
+  assert.match(log, /finish_reason=length/);
+  assert.match(log, /8000 token output/);
+  assert.match(log, new RegExp(`${answer.length} karakter`));
+  assert.match(log, /awal: "\{"vonis":"perbaiki"/);
+  assert.ok(log.length <= 400, String(log.length));
+});

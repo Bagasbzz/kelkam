@@ -1158,7 +1158,7 @@ Production Release" merah 12 kali dengan HTTP 503. Penyebabnya mode maintenance 
   `scripts/deployment.test.ts` disesuaikan (respons baru, daftar halaman). `tsc` bersih, eslint bersih pada file
   yang diubah, 364/364 tes lulus.
 
-## 28. Hemat biaya audit Laporan (2026-11-29, belum di-commit, branch `perf/audit-laporan-hemat`)
+## 28. Hemat biaya audit Laporan (2026-11-29, SELESAI, commit `13c74e8`, deploy hijau)
 
 **Temuan dari log MindAku dan `ai_usage` (laporan "Aplikasi web chatbot", 2026-11-29 17.53–18.05 WIB):**
 - Tarif hasil hitungan dari log (claude-sonnet-5): input, baca cache, dan output sama-sama $0,70 per 1 juta;
@@ -1187,3 +1187,32 @@ Production Release" merah 12 kali dengan HTTP 503. Penyebabnya mode maintenance 
 claude-sonnet-5; bila ditolak, audit gagal seperti sebelumnya tanpa biaya; (b) apakah audit bab kedua dan seterusnya
 membaca cache system prompt (lihat `cache_read_tokens` baris `report-step` audit di `ai_usage`). Itu bergantung pada
 letak titik cache otomatis MindAku.
+
+**Hasil uji di produksi (laporan "Perancangan dan Pembuatan Website Penjualan Bunga", 2026-11-29 12.56–13.02 UTC):**
+- Keempat audit bab dilewati ("pemeriksaan otomatis bersih, audit AI dilewati"). Biaya teks ±$1,10 untuk 6.429 kata
+  (±$0,17 per 1.000 kata); sebelumnya ±$2,76 untuk 12.497 kata (±$0,22 per 1.000 kata).
+- Butir (a) dan (b) di atas belum teruji karena tidak ada bab yang diaudit AI.
+- Auditor akhir masih gagal: output tepat 8.000 token, lalu "Jawaban auditor bukan JSON yang valid" (±$0,21 terbuang).
+  Angka Reasoning di MindAku = 0, jadi 8.000 token itu kemungkinan besar teks jawaban. Ditangani di bagian 29.
+
+## 29. Auditor akhir Laporan: JSON vonis tidak lagi dibuang saat terpotong (2026-11-29, belum di-commit, branch `fix/auditor-akhir-json`)
+
+Disetujui pemilik (usulan 1–3). Hanya `src/lib/report/final-review.ts` dan tesnya yang diubah; `max_tokens` tetap 8.000.
+1. Prompt `reviewReport`: jawaban harus satu objek JSON yang dimulai "{" dan diakhiri "}", tanpa pengantar atau blok
+   kode; paling banyak 10 masalah (dulu 15), masalah ringan yang serupa digabung; "ringkasan" maks. 300 karakter,
+   "masalah" dan "perbaikan" maks. 200 karakter. Kode juga memangkas ke 10 temuan.
+2. `parseVerdictJson` (kini diekspor, mengembalikan `{ data, truncated }`): bila JSON tidak utuh, ambil `vonis`,
+   `ringkasan`, dan setiap objek di `masalah` yang sudah tertutup lengkap (pemindai sadar string, jadi kurung kurawal
+   atau tanda kutip di dalam teks tidak mengacaukan). Bila tidak ada satu pun temuan lengkap, tetap dianggap gagal,
+   karena vonis tanpa temuan tidak bisa dipercaya. Bila diselamatkan: log job "Jawaban auditor terpotong
+   (finish_reason=…, N karakter); M temuan lengkap tetap dipakai", ditambah satu catatan "ringan" bahwa sebagian temuan
+   mungkin tidak tercatat. Vonis tetap ditentukan dari tingkat masalah, bukan dari kata "lulus" model.
+3. Penyebab gagal tercatat di log job: pesan "Auditor AI tidak tersedia (Jawaban auditor bukan JSON yang valid
+   (finish_reason=…, … token output, … karakter, awal: "…200 karakter pertama…")…)". Potongan pesan error dinaikkan
+   dari 120 ke 330 karakter agar muat dalam batas log 400 karakter. Batch yang gagal pada laporan multi-batch juga
+   dicatat satu per satu.
+- Tes: 4 tes baru di `scripts/report-audit-cost.test.ts` (tanpa API sungguhan): batas di prompt, JSON terpotong
+  diselamatkan, JSON utuh/lebih dari 10 temuan, terpotong tanpa temuan lengkap dengan penyebab di log (≤400 karakter).
+  `tsc` bersih, eslint bersih pada file yang diubah, 375/375 tes lulus.
+- Perlu dicek setelah deploy: isi log auditor akhir pada laporan berikutnya (finish_reason dan awal jawaban) untuk
+  memastikan penyebab 8.000 token output.

@@ -128,17 +128,86 @@ function userContext(project: unknown) {
   };
 }
 
-function parseVerdictJson(raw: string): Record<string, unknown> | null {
+/** Maks temuan auditor per batch; selaras dengan prompt agar JSON vonis muat di max_tokens. */
+const MAX_AI_ISSUES = 10;
+
+/** Ambil nilai string JSON `"kunci":"..."` dari teks yang mungkin tidak utuh. */
+function salvageString(source: string, key: string): string | undefined {
+  const match = source.match(new RegExp(`"${key}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`));
+  if (!match) return undefined;
+  try {
+    return JSON.parse(match[1]) as string;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Selamatkan jawaban yang terpotong (mis. finish_reason=length): ambil vonis, ringkasan,
+ * dan setiap objek temuan di "masalah" yang sudah tertutup lengkap. Temuan yang terpotong dibuang.
+ * null bila tidak ada satu pun temuan lengkap (tanpa temuan, vonis terpotong tidak bisa dipercaya).
+ */
+function salvageVerdictJson(source: string): Record<string, unknown> | null {
+  const array = /"masalah"\s*:\s*\[/.exec(source);
+  if (!array) return null;
+  const issues: unknown[] = [];
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let objectStart = -1;
+  for (let i = array.index + array[0].length; i < source.length; i++) {
+    const char = source[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === "\"") inString = false;
+      continue;
+    }
+    if (char === "\"") inString = true;
+    else if (char === "{") {
+      if (depth === 0) objectStart = i;
+      depth++;
+    } else if (char === "}") {
+      depth--;
+      if (depth === 0 && objectStart >= 0) {
+        try {
+          issues.push(JSON.parse(source.slice(objectStart, i + 1)));
+        } catch {
+          // Objek rusak: lewati, lanjut ke objek berikutnya.
+        }
+        objectStart = -1;
+      }
+      if (depth < 0) break;
+    } else if (char === "]" && depth === 0) break;
+  }
+  const complete = issues.filter(isRecord);
+  if (!complete.length) return null;
+  const vonis = /"vonis"\s*:\s*"(lulus|perbaiki)"/i.exec(source)?.[1]?.toLowerCase();
+  return { vonis, ringkasan: salvageString(source, "ringkasan") ?? "", masalah: complete };
+}
+
+/** Parse vonis JSON auditor; `truncated` = JSON tidak utuh dan hanya sebagian temuan yang diselamatkan. */
+export function parseVerdictJson(raw: string): { data: Record<string, unknown>; truncated: boolean } | null {
   const cleaned = raw.replace(/```(?:json)?/gi, "").trim();
   const start = cleaned.indexOf("{");
+  if (start < 0) return null;
   const end = cleaned.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(cleaned.slice(start, end + 1)) as unknown;
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
+  if (end > start) {
+    try {
+      const parsed = JSON.parse(cleaned.slice(start, end + 1)) as unknown;
+      if (isRecord(parsed)) return { data: parsed, truncated: false };
+    } catch {
+      // Lanjut ke penyelamatan di bawah.
+    }
   }
+  const salvaged = salvageVerdictJson(cleaned.slice(start));
+  return salvaged ? { data: salvaged, truncated: true } : null;
+}
+
+/** Keterangan singkat jawaban auditor untuk log job (penyebab gagal parse). */
+function describeAnswer(content: string, finishReason: unknown, completionTokens: unknown) {
+  const preview = content.replace(/\s+/g, " ").trim().slice(0, 200);
+  return `finish_reason=${typeof finishReason === "string" ? finishReason : "?"}, ${typeof completionTokens === "number" ? `${completionTokens} token output, ` : ""}${content.length} karakter, awal: "${preview}"`;
 }
 
 function normalizeSeverity(value: unknown): ReviewSeverity {
@@ -217,9 +286,11 @@ Periksa dokumen UTUH terhadap:
 Tingkat masalah: "berat" (salah isi, melanggar permintaan pengguna, bab tidak memenuhi tujuan, sitasi palsu), "sedang" (bagian penting dangkal, tidak konsisten, struktur rusak), "ringan" (gaya/ketik kecil).
 Vonis "lulus" HANYA bila tidak ada masalah berat atau sedang. Jangan mengada-adakan masalah; bila dokumen sudah baik, luluskan.${input.round > 1 ? "\nIni audit ulang: cek apakah masalah putaran sebelumnya (masalahSebelumnya) sudah beres, dan jangan menurunkan standar." : ""}
 
-Keluarkan HANYA JSON valid tanpa teks lain:
-{"vonis":"lulus"|"perbaiki","ringkasan":"1-2 kalimat","masalah":[{"bab":"judul bab persis dari daftar, atau kosong untuk masalah umum","tingkat":"berat|sedang|ringan","masalah":"apa yang salah, spesifik dengan kutipan singkat","perbaikan":"instruksi perbaikan yang bisa langsung dikerjakan penulis"}]}
-Maksimal 15 masalah, urutkan dari yang paling berat.`;
+Format jawaban (wajib):
+- Keluarkan HANYA satu objek JSON valid. Karakter pertama jawaban adalah "{" dan karakter terakhir "}". Tanpa pengantar, tanpa penjelasan, tanpa blok kode.
+- Bentuknya: {"vonis":"lulus"|"perbaiki","ringkasan":"1-2 kalimat","masalah":[{"bab":"judul bab persis dari daftar, atau kosong untuk masalah umum","tingkat":"berat|sedang|ringan","masalah":"apa yang salah, spesifik dengan kutipan singkat","perbaikan":"instruksi perbaikan yang bisa langsung dikerjakan penulis"}]}
+- Paling banyak ${MAX_AI_ISSUES} masalah, urutkan dari yang paling berat. Masalah ringan yang serupa digabung menjadi satu.
+- "ringkasan" paling panjang 300 karakter. "masalah" dan "perbaikan" masing-masing paling panjang 200 karakter; kutipan cukup beberapa kata, jangan menyalin paragraf.`;
 
   const context = {
     pengguna: userContext(project),
@@ -259,15 +330,23 @@ Anda membaca batch ${number + 1} dari ${readable.length}. Nilai isi batch ini; u
       if ((error as { status?: unknown })?.status !== 400) throw error;
       response = await aiClient.chat.completions.create(request, options);
     }
-    const parsed = parseVerdictJson(stripThinking(response.choices[0]?.message.content));
-    if (!parsed) throw new Error("Jawaban auditor bukan JSON yang valid.");
-    const issues: ReviewIssue[] = (Array.isArray(parsed.masalah) ? parsed.masalah : []).filter(isRecord).slice(0, 15).map((issue) => ({
+    const choice = response.choices[0];
+    const content = stripThinking(choice?.message.content);
+    const result = parseVerdictJson(content);
+    const detail = () => describeAnswer(content, choice?.finish_reason, response.usage?.completion_tokens);
+    if (!result) throw new Error(`Jawaban auditor bukan JSON yang valid (${detail()}).`);
+    const parsed = result.data;
+    const issues: ReviewIssue[] = (Array.isArray(parsed.masalah) ? parsed.masalah : []).filter(isRecord).slice(0, MAX_AI_ISSUES).map((issue) => ({
       chapter: matchChapterTitle(issue.bab, titles),
       severity: normalizeSeverity(issue.tingkat),
       problem: text(issue.masalah, 500) || "Masalah tidak dijelaskan.",
       fix: text(issue.perbaikan, 500),
       origin: "auditor" as const,
     }));
+    if (result.truncated) {
+      emit(`Jawaban auditor${readable.length > 1 ? ` batch ${number + 1}` : ""} terpotong (finish_reason=${choice?.finish_reason ?? "?"}, ${content.length} karakter); ${issues.length} temuan lengkap tetap dipakai`);
+      issues.push({ chapter: null, severity: "ringan", problem: "Jawaban auditor terpotong; sebagian temuan mungkin tidak tercatat.", fix: "Periksa ulang laporan secara manual bila perlu.", origin: "auditor" });
+    }
     return { issues, summary: text(parsed.ringkasan, 400), tokens: response.usage?.total_tokens ?? 0 };
   };
 
@@ -278,6 +357,9 @@ Anda membaca batch ${number + 1} dari ${readable.length}. Nilai isi batch ini; u
     const results = await Promise.allSettled(readable.map((batch, i) => ask(batch, i)));
     const done = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
     if (!done.length) throw (results[0] as PromiseRejectedResult).reason;
+    results.forEach((result, i) => {
+      if (result.status === "rejected") emit(`Auditor batch ${i + 1} gagal (${result.reason instanceof Error ? result.reason.message.slice(0, 330) : "gagal"})`);
+    });
     const aiIssues = done.flatMap((result) => result.issues);
     const gaps = results.length - done.length + (unread > 0 ? 1 : 0);
     if (gaps) aiIssues.push({ chapter: null, severity: "ringan", problem: `Sebagian isi laporan belum terbaca auditor (${results.length - done.length} batch gagal${unread > 0 ? `, ${unread} potongan melebihi batas baca` : ""}).`, fix: "Periksa bagian akhir laporan secara manual.", origin: "auditor" });
@@ -289,7 +371,8 @@ Anda membaca batch ${number + 1} dari ${readable.length}. Nilai isi batch ini; u
     return verdict;
   } catch (error) {
     if (input.signal?.aborted) throw error;
-    emit(`Auditor AI tidak tersedia (${error instanceof Error ? error.message.slice(0, 120) : "gagal"}); vonis memakai pemeriksaan otomatis`);
+    // Log job dipotong 400 karakter; sisakan ruang untuk penyebab (finish_reason, panjang, awal jawaban).
+    emit(`Auditor AI tidak tersedia (${error instanceof Error ? error.message.slice(0, 330) : "gagal"}); vonis memakai pemeriksaan otomatis`);
     return base(input.localIssues, localBlocking.length ? "Pemeriksaan otomatis menemukan masalah." : "Pemeriksaan otomatis tidak menemukan masalah; audit AI tidak tersedia.", { aiUnavailable: true });
   }
 }
