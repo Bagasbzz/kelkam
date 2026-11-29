@@ -7,7 +7,7 @@
 > Aturan dari pemilik: tahap rancangan **bukan izin implementasi**. Jangan ubah kode, database,
 > atau konfigurasi untuk fitur di bawah sampai pemilik meminta secara eksplisit.
 
-Terakhir diperbarui: 2026-11-09
+Terakhir diperbarui: 2026-11-28
 
 ---
 
@@ -77,6 +77,9 @@ Terakhir diperbarui: 2026-11-09
 | K21 | Font presentasi | Font unik (Google Fonts, OFL) **ditanam ke PPTX**. | Disetujui 2026-11-12 ("oke mulai eksekusi pertahap", sesuai rekomendasi) |
 | K22 | Gambar AI per presentasi | Maks. **8** (2 latar + 3–5 elemen + 1–2 gambar utama), untuk Fase 3. | Disetujui 2026-11-12 (sesuai usulan) |
 | K23 | Animasi bawaan | **Koreksi pemilik 2026-11-15:** animasi **wajib ditanyakan** ke pengguna (mau animasi slide atau tidak, dan bila mau yang bagaimana). Bila pengguna menolak **atau tidak menjawab → tanpa animasi (none)**. (Sebelumnya: default Halus — dibatalkan.) | Dikoreksi 2026-11-15 |
+| K24 | Provider AI | **Kembali sepenuhnya ke MindAku.** Rencana Sumopod (bagian 25) dibatalkan, termasuk `AI_MODEL_VISION` (keputusan diperbarui 2026-11-28). Env diubah sendiri oleh pemilik; AI tidak boleh mengubah env. | Disetujui 2026-11-28 |
+| K25 | Id model | Belum diganti (tetap `claude-sonnet-5`). | Disetujui 2026-11-28 |
+| K26 | Hemat cache AI | Kerjakan perbaikan 1–4 sekaligus di branch terpisah (bagian 26). | Disetujui 2026-11-28 |
 
 ## 4. Rancangan ringkas per fitur
 
@@ -1093,3 +1096,41 @@ Verifikasi:
   Alat uji di folder catatan sesi (`motion-check.mts`, `motion-ppt.ps1`, `motion-page.mts`, `probe.js`).
 
 Belum: animasi keluar/penekanan, Morph antar-slide, dan pratinjau animasi di kanvas editor (hanya di mode Tayangkan).
+
+## 25. Pindah provider Sumopod (2026-11-24, DIBATALKAN 2026-11-28)
+
+- Status: **dibatalkan**. Pemilik kembali sepenuhnya ke MindAku (K24).
+- Semua perubahan kode Sumopod (termasuk pemisahan `AI_MODEL_VISION`) dibuang dan tidak di-commit.
+  Kode kembali seperti sebelum rencana ini: gambar dibaca dengan model review (`AI_MODEL_REVIEW`).
+
+## 26. Hemat biaya cache AI di MindAku (2026-11-28, SELESAI, commit di branch `perf/ai-cache-stabil`)
+
+**Masalah (audit 2026-11-28):** tulis cache di MindAku ±16x harga input (Sonnet: input/baca cache $0,70,
+tulis cache ±$11,20 per 1 juta token). Di loop agent, cache baca tetap ±8.045 token sementara tulis cache
+naik ±1,3–2 ribu per langkah. Penyebab: system prompt agent (di depan seluruh riwayat) berubah setiap langkah
+karena (1) nonce acak `wrapUntrusted`, (2) status Laporan/Presentasi (sumber, brief, deck, rencana, gambar)
+ada di system prompt, (3) jam dan menit di prompt Tugas. Riwayat sendiri sudah ditambahkan dengan benar
+sebagai pesan baru.
+
+**Perubahan (branch `perf/ai-cache-stabil`):**
+1. `src/lib/ai/guard.ts`: `stableNonce(seed, label)` (SHA-256 ID run + label). Pembatas tetap aman karena
+   tag palsu di isi dinetralkan.
+2. `src/lib/server/agent-runs/engine.ts`: driver boleh punya `stateBlocks()`. Engine mengirim status sebagai
+   pesan user berlabel "STATUS KERJA TERBARU" di akhir riwayat, hanya blok yang berubah, dan hanya bila semua
+   tool call terakhir sudah punya hasil (`canAppendStateMessage`). Laporan (`laporanSystemPrompt` +
+   `laporanStateBlocks`) dan Presentasi (`chatSystemPrompt` + `chatStateBlocks`, juga mode generate/revise)
+   dipisah: system prompt hanya aturan tetap. `evidenceFrom` mengabaikan pesan status (deck tidak dihitung
+   sebagai bukti kutipan, sama seperti saat masih di system prompt).
+3. `src/lib/server/tugas/assistant.ts`: hanya tanggal, tanpa jam dan menit.
+4. `ai_usage` mencatat `cache_read_tokens`, `cache_write_tokens`, `run_id`, `step`, `usage_raw`. ID run dan
+   langkah dikirim engine lewat header internal yang dihapus di `budgetedAiFetch` sebelum ke provider.
+   Nama kolom cache MindAku belum diketahui; beberapa format umum dibaca, objek usage mentah disimpan.
+   Migrasi `20261128000000_ai_usage_cache` + `database-hotfix-2026-11-28-ai-usage-cache.sql`. Sebelum SQL
+   dijalankan, pencatatan jatuh ke kolom lama (tidak hilang).
+- Tes: `scripts/ai-cache-stability.test.ts` (system prompt identik huruf per huruf). Tes lama
+  `presentation-chat` dan `presentation-server` disesuaikan (memeriksa gabungan system prompt + status).
+  `tsc` bersih, eslint bersih, 362/362 tes lulus. Belum diuji dengan panggilan API sungguhan.
+- `compactMessages` tidak diubah. Di bawah 260.000 karakter tidak berpengaruh (langsung kembali tanpa memangkas).
+
+**Sisa:** pemilik menjalankan SQL hotfix, deploy, lalu cek log MindAku (cache baca ≈ total konteks langkah
+sebelumnya, tulis cache kecil). Biaya cache belum dihitung di panel biaya rupiah (usulan nomor 6).

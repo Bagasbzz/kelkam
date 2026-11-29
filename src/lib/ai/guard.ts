@@ -6,8 +6,10 @@
  * Prinsip (defense in depth, tidak ada satu lapis yang 100% aman):
  *   1. Instruksi HANYA di system prompt buatan server. Teks dari user/file/web
  *      selalu dibungkus `wrapUntrusted()` → model diberi tahu itu DATA.
- *   2. Pembatas (delimiter) memakai nonce acak per panggilan, jadi penyerang
- *      tidak bisa "menutup" blok data lebih awal dengan menebak tag penutup.
+ *   2. Pembatas (delimiter) memakai nonce, dan tag mirip pembatas di dalam isi
+ *      dinetralkan, jadi penyerang tidak bisa "menutup" blok data lebih awal.
+ *      Agent run memakai `stableNonce()` (tetap per run) supaya awalan prompt
+ *      sama di setiap langkah dan cache provider bisa dipakai.
  *   3. Karakter tersembunyi (zero-width, bidi override, tag Unicode) dibuang;
  *      sering dipakai untuk menyelundupkan instruksi yang tak terlihat manusia.
  *   4. `detectInjection()` memberi skor heuristik. Dipakai untuk menandai
@@ -18,7 +20,7 @@
  * -----------------------------------------------------------------------------
  */
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 /**
  * Kebijakan keamanan global. Singkat supaya hemat token, tapi eksplisit:
@@ -62,12 +64,22 @@ export function sanitizeForPrompt(text: unknown, maxChars = 50_000): string {
 export interface WrapOptions {
   /** Batas karakter isi (setelah sanitasi). */
   maxChars?: number;
-  /** Nonce tetap (hanya untuk tes). */
+  /** Nonce tetap, mis. dari `stableNonce()` untuk agent run, atau nilai tetap di tes. */
   nonce?: string;
 }
 
 /**
- * Bungkus teks tak tepercaya dengan pembatas bernonce acak.
+ * Nonce yang sama untuk kombinasi seed + label yang sama (mis. ID run + label blok).
+ * Nonce acak per panggilan membuat system prompt berbeda di setiap langkah agent,
+ * sehingga cache provider tidak pernah terpakai. Keamanan pembatas tidak bergantung
+ * pada nonce ini karena tag mirip pembatas di dalam isi selalu dinetralkan.
+ */
+export function stableNonce(seed: string, label: string): string {
+  return createHash("sha256").update(`${seed}\u0000${label}`).digest("hex").slice(0, 8);
+}
+
+/**
+ * Bungkus teks tak tepercaya dengan pembatas bernonce (acak, atau tetap bila `options.nonce` diisi).
  *
  *   <<DATA_PENGGUNA id=a1b2c3d4 label="Teks yang akan diperbaiki">>
  *   ...isi...

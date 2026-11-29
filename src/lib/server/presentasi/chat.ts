@@ -1,11 +1,11 @@
 import type OpenAI from "openai";
 import { z } from "zod";
-import { UNTRUSTED_DATA_NOTICE, wrapUntrusted } from "@/lib/ai/guard";
+import { stableNonce, UNTRUSTED_DATA_NOTICE, wrapUntrusted } from "@/lib/ai/guard";
 import { STYLE_EXAMPLES } from "@/lib/presentation/design";
 import { FONT_PAIRS } from "@/lib/presentation/model";
 import { CATALOG_PAIR_IDS } from "@/lib/presentation/fonts";
 import { slideSchema } from "@/lib/presentation/model";
-import type { AgentToolContext, Msg } from "@/lib/server/agent-runs/engine";
+import { isAgentStateMessage, type AgentStateBlock, type AgentToolContext, type Msg } from "@/lib/server/agent-runs/engine";
 import { MATERIAL_TOOL_DEFS, MATERIAL_TOOL_IMPL, type MaterialRef } from "@/lib/server/laporan/material-tools";
 import { appendDraftSlides, MAX_DRAFT_BATCH, readLinkedReport, readPresentationState, savePresentationPlan } from "./repository";
 import { MAX_CHAT_SLIDES, planInputSchema, PresentationError, type PresentationEnvelope } from "./state";
@@ -101,6 +101,8 @@ export function evidenceFrom(messages: readonly Msg[]): string {
   };
   for (const message of messages) {
     if (typeof message.content !== "string") continue;
+    // Pesan status berisi deck/rencana dari aplikasi, bukan teks yang dibaca: dulu ada di system prompt, tetap bukan bukti.
+    if (isAgentStateMessage(message)) continue;
     if (message.role === "user") parts.push(message.content);
     else if (message.role === "tool") {
       try { collect(JSON.parse(message.content)); } catch { parts.push(message.content); }
@@ -182,16 +184,16 @@ const LAYOUT_GUIDE = [
 /** A project that never received an AI deck still holds the demo starter slides. */
 const isFresh = (state: PresentationEnvelope) => state.revision === 1 && !state.history.length;
 
+/**
+ * Aturan tetap chat Presentasi. Hanya bergantung pada apakah proyek masih baru, yang tidak berubah
+ * selama satu run (deck aktif baru berubah setelah pengguna menerima hasil). Data lain ada di `chatStateBlocks`.
+ */
 export function chatSystemPrompt(input: {
   state: PresentationEnvelope;
   availableArt: { fileId: string; title: string }[];
   proposalPending: boolean;
 }) {
   const { state } = input;
-  const materials = (state.materials ?? []).map((item) => `${item.id}: ${item.fileName} (${item.kind})`).join("\n") || "belum ada";
-  const report = state.source
-    ? `Tertaut ke laporan "${state.source.title}" (${state.source.draftChars} karakter). Baca dengan readReport; jangan mengandalkan ingatan.`
-    : "tidak ada laporan tertaut";
   return [
     "Anda adalah konsultan presentasi untuk mahasiswa Indonesia. Anda bekerja seperti asisten chat: memahami kebutuhan, membaca bahan sendiri, merencanakan, lalu menyusun presentasi. Bahasa Indonesia formal yang sederhana, tanpa kata puitis.",
     "ALUR. (1) Pahami kebutuhan: tujuan, audiens, durasi, seberapa banyak teks, dan apakah ingin animasi slide. Simpulkan dari bahan dan percakapan lebih dulu, tanya hanya yang masih belum jelas dengan askUser, satu pertanyaan per giliran dan sertakan pilihan jawaban. Jangan menanyakan hal yang sudah dijawab. (2) Baca bahan dengan tool sebelum merencanakan: untuk dokumen panjang baca daftar bab atau awal dokumen dulu, lalu baca bagian yang paling penting untuk tujuan presentasi. Tidak perlu membaca semuanya. (3) Panggil setPlan: pilih bagian yang dipakai dan yang sengaja dilewati beserta alasannya (isi omitted), tetapkan kepadatan teks dan template. (4) Tulis deck dengan writeSlides secara berurutan, 3 slide per panggilan (maksimum 4), satu panggilan per langkah, lalu panggil finishDeck. finishDeck menjalankan audit AI; bila ditolak, perbaiki hanya slide yang disebut dengan writeSlides (id sama) lalu panggil finishDeck lagi (maksimal 2 putaran), jadi sisakan sekitar 4 langkah untuk itu. (5) Jawab singkat: apa yang dibuat, bagian mana dipilih dan mengapa, apa yang dilewati, dan bahwa pengguna perlu meninjau hasilnya.",
@@ -207,17 +209,36 @@ export function chatSystemPrompt(input: {
     isFresh(state)
       ? "PROYEK BARU. Deck saat ini hanya contoh awal agar editor tidak kosong. Jangan pakai isi atau judulnya; susun deck baru dengan judul sesuai topik pengguna."
       : "PROYEK BERJALAN. Deck saat ini adalah hasil yang sudah dipakai pengguna. Untuk permintaan revisi, ubah seperlunya dan pertahankan bagian yang tidak diminta berubah.",
-    input.proposalPending
-      ? "STATUS. Ada hasil AI sebelumnya yang belum diterima atau dibuang, sehingga finishDeck akan ditolak. Jelaskan ke pengguna agar menerima atau membuang hasil itu dulu, jangan menulis slide."
-      : "STATUS. Tidak ada hasil AI yang menunggu tinjauan.",
+    "STATUS KERJA. Aplikasi mengirim data terbaru sebagai pesan \"STATUS KERJA TERBARU\" di percakapan (bagian status, bahan, rencana, deck, gambar). Status paling akhir yang berlaku.",
     UNTRUSTED_DATA_NOTICE,
-    `Bahan yang bisa dibaca:\n${materials}`,
-    `Laporan: ${report}`,
-    wrapUntrusted("Rencana tersimpan", JSON.stringify(state.plan ?? null), { maxChars: 20000 }),
-    // A fresh deck only holds demo slides; sending them wastes the step time limit.
-    wrapUntrusted("Deck saat ini", JSON.stringify(isFresh(state) ? { id: state.deck.id, theme: state.deck.theme, slides: [] } : state.deck), { maxChars: 100000 }),
-    wrapUntrusted("Gambar tersedia", JSON.stringify(input.availableArt), { maxChars: 16000 }),
   ].join("\n\n");
+}
+
+/**
+ * Data Presentasi yang bisa berubah selama run, dikirim engine sebagai pesan status di akhir riwayat.
+ * Tiap blok dikirim ulang hanya bila isinya berubah, jadi deck besar tidak diulang setiap langkah.
+ */
+export function chatStateBlocks(input: {
+  state: PresentationEnvelope;
+  availableArt: { fileId: string; title: string }[];
+  proposalPending: boolean;
+}, runId: string): AgentStateBlock[] {
+  const { state } = input;
+  const materials = (state.materials ?? []).map((item) => `${item.id}: ${item.fileName} (${item.kind})`).join("\n") || "belum ada";
+  const report = state.source
+    ? `Tertaut ke laporan "${state.source.title}" (${state.source.draftChars} karakter). Baca dengan readReport; jangan mengandalkan ingatan.`
+    : "tidak ada laporan tertaut";
+  const wrap = (label: string, content: unknown, maxChars: number) => wrapUntrusted(label, JSON.stringify(content), { maxChars, nonce: stableNonce(runId, label) });
+  return [
+    { key: "status", text: input.proposalPending
+      ? "STATUS. Ada hasil AI sebelumnya yang belum diterima atau dibuang, sehingga finishDeck akan ditolak. Jelaskan ke pengguna agar menerima atau membuang hasil itu dulu, jangan menulis slide."
+      : "STATUS. Tidak ada hasil AI yang menunggu tinjauan." },
+    { key: "bahan", text: `Bahan yang bisa dibaca:\n${materials}\n\nLaporan: ${report}` },
+    { key: "rencana", text: wrap("Rencana tersimpan", state.plan ?? null, 20000) },
+    // A fresh deck only holds demo slides; sending them wastes the step time limit.
+    { key: "deck", text: wrap("Deck saat ini", isFresh(state) ? { id: state.deck.id, theme: state.deck.theme, slides: [] } : state.deck, 100000) },
+    { key: "gambar", text: wrap("Gambar tersedia", input.availableArt, 16000) },
+  ];
 }
 
 export { readPresentationState };

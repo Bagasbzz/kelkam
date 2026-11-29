@@ -118,7 +118,32 @@ function scrubCompletion(result: unknown) {
   }
 }
 
-export async function budgetedAiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+/**
+ * Header internal untuk menandai panggilan agent (ID run + nomor langkah) di `ai_usage`.
+ * Dibaca dan DIHAPUS di `budgetedAiFetch`, jadi tidak pernah terkirim ke provider.
+ */
+export const AI_TRACE_RUN_HEADER = "x-kk-agent-run";
+export const AI_TRACE_STEP_HEADER = "x-kk-agent-step";
+const TRACE_RUN_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export function takeAiTrace(init?: RequestInit): { init: RequestInit | undefined; runId: string | null; step: number | null } {
+  if (!init?.headers) return { init, runId: null, step: null };
+  const headers = new Headers(init.headers);
+  if (!headers.has(AI_TRACE_RUN_HEADER) && !headers.has(AI_TRACE_STEP_HEADER)) return { init, runId: null, step: null };
+  const rawRun = headers.get(AI_TRACE_RUN_HEADER) ?? "";
+  const rawStep = Number(headers.get(AI_TRACE_STEP_HEADER));
+  headers.delete(AI_TRACE_RUN_HEADER);
+  headers.delete(AI_TRACE_STEP_HEADER);
+  return {
+    init: { ...init, headers },
+    runId: TRACE_RUN_RE.test(rawRun) ? rawRun : null,
+    step: Number.isSafeInteger(rawStep) && rawStep >= 0 && rawStep <= 100_000 ? rawStep : null,
+  };
+}
+
+export async function budgetedAiFetch(input: RequestInfo | URL, rawInit?: RequestInit): Promise<Response> {
+  const trace = takeAiTrace(rawInit);
+  const init = trace.init;
   let context = getAiOwnerContext();
   if (!context) {
     // Legacy authenticated HTTP callers still receive the same provider boundary.
@@ -148,12 +173,12 @@ export async function budgetedAiFetch(input: RequestInfo | URL, init?: RequestIn
   const response = await fetch(input, { ...init, signal, redirect: "error" });
   // Tahap 3: catat pemakaian AI (token aktual bila provider mengirim usage) tanpa menahan pemanggil.
   const owner = context;
-  const base = { ownerId: owner.ownerId, operation: owner.operation, model: String(body.model), kind: kind as "chat" | "image" };
+  const base = { ownerId: owner.ownerId, operation: owner.operation, model: String(body.model), kind: kind as "chat" | "image", runId: trace.runId, step: trace.step };
   if (kind === "image" || !response.ok || !response.body) {
     recordAiUsage({ ...base, inputTokens: charge.inputTokens, outputTokens: 0, actual: false, ok: response.ok });
   } else {
     void usageFromResponse(response.clone(), charge.inputTokens)
-      .then((usage) => recordAiUsage({ ...base, inputTokens: usage.input, outputTokens: usage.output, actual: usage.actual, ok: true }))
+      .then((usage) => recordAiUsage({ ...base, inputTokens: usage.input, outputTokens: usage.output, cacheReadTokens: usage.cacheRead, cacheWriteTokens: usage.cacheWrite, usageRaw: usage.raw, actual: usage.actual, ok: true }))
       .catch(() => recordAiUsage({ ...base, inputTokens: charge.inputTokens, outputTokens: 0, actual: false, ok: false }));
   }
   return response;

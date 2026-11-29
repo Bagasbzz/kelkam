@@ -59,7 +59,7 @@ export interface AssistantAttachment {
   size: number;
 }
 
-function systemPrompt(courseName: string, memory: Record<string, unknown> | null, summary: string | null, userFiles: UserAttachmentMeta[] = []) {
+export function tugasSystemPrompt(courseName: string, memory: Record<string, unknown> | null, summary: string | null, userFiles: UserAttachmentMeta[] = []) {
   const memBlock = memory && Object.keys(memory).length
     ? `\n\nKONTEKS/RUBRIK DARI ADMIN (wajib dipatuhi):\n${JSON.stringify(memory, null, 1).slice(0, 3000)}`
     : "";
@@ -67,7 +67,9 @@ function systemPrompt(courseName: string, memory: Record<string, unknown> | null
   const fileBlock = userFiles.length
     ? `\n\nLAMPIRAN DARI ADMIN (patokan/contoh/materi tambahan, prioritaskan ini):\n${userFiles.map((f) => `- ${f.name} (${f.isImage ? "gambar, sudah terlihat di pesan" : `dokumen, baca dengan getAttachmentContent fileId=${f.fileId}`})`).join("\n")}`
     : "";
-  return `Anda adalah Asisten Dosen AI untuk course "${courseName}" di keluhkampus. Pengguna adalah admin/asdos course ini. Waktu sekarang: ${new Date().toLocaleString("id-ID", { timeZone: "Asia/Jakarta", dateStyle: "full", timeStyle: "short" })} WIB.
+  // Hanya tanggal: jam dan menit membuat system prompt berubah tiap menit sehingga cache provider tidak terpakai.
+  // Keterlambatan dihitung tools (kolom terlambatMenit), bukan dari jam di prompt.
+  return `Anda adalah Asisten Dosen AI untuk course "${courseName}" di keluhkampus. Pengguna adalah admin/asdos course ini. Tanggal hari ini: ${new Date().toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta", dateStyle: "full" })} (WIB).
 
 Anda punya akses PENUH ke seluruh konteks course lewat tools: deskripsi course & tugas (getCourseContext, getTugasDetail), materi pertemuan termasuk isi PPTX/PDF (getMaterials, getMaterialContent), lampiran yang dikirim admin di chat (getAttachmentContent), semua mahasiswa & akun (listStudents), semua pengumpulan beserta waktu, keterlambatan, catatan mahasiswa dan feedback dosen (listSubmissions, getStudentHistory, analyzeLateness, listMissing), isi file pengumpulan termasuk ZIP & kode (getSubmissionContent, readSubmissionFile), halaman PDF sebagai gambar untuk PDF hasil scan (viewSubmissionPages), gambar/screenshot di dalam pengumpulan (extractSubmissionImages), analisis kemiripan & indikasi AI (compareSimilarity, detectAI), penilaian (setFeedback, rekapNilai), ekspor ke Word yang bisa diunduh admin (exportSubmissionDocx, exportReportDocx), dan paket ZIP yang bisa diunduh (packageZip).
 
@@ -333,7 +335,7 @@ export const tugasAgentDriver: AgentDriver = {
     const session = await prisma.adminChatSession.findFirst({ where: { id: run.sessionId, userId: run.ownerId, courseId }, select: { memory: true, summary: true } });
     const courseName = String(run.meta.courseName ?? "");
     const userFiles = Array.isArray(run.meta.userFiles) ? (run.meta.userFiles as UserAttachmentMeta[]) : [];
-    return systemPrompt(courseName, (session?.memory as Record<string, unknown> | null) ?? null, session?.summary ?? null, userFiles);
+    return tugasSystemPrompt(courseName, (session?.memory as Record<string, unknown> | null) ?? null, session?.summary ?? null, userFiles);
   },
   async runTool(name, args, ctx: AgentToolContext) {
     const courseId = await assertTugasAssistantBinding(ctx.run);

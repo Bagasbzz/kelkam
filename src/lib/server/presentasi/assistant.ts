@@ -1,15 +1,15 @@
 import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
 import { AI_MODEL_DEFAULT } from "@/lib/ai/client";
-import { UNTRUSTED_DATA_NOTICE, wrapUntrusted } from "@/lib/ai/guard";
+import { stableNonce, UNTRUSTED_DATA_NOTICE, wrapUntrusted } from "@/lib/ai/guard";
 import { deckSchema, slideSchema } from "@/lib/presentation/model";
-import { createAgentRun, type AgentDriver, type Msg } from "@/lib/server/agent-runs/engine";
+import { createAgentRun, type AgentDriver, type AgentRunRef, type Msg } from "@/lib/server/agent-runs/engine";
 import { appendChatMessage, commitPresentationRun, finishDraftDeck, readDeckAuditRound, saveDeckAuditRound, getPresentation, parseRunOperation, readPresentationState, snapshotPresentation } from "./repository";
 import { PresentationError, type RunOperation } from "./state";
 import { listImageJobs } from "@/lib/server/image-jobs";
 import { deckAuditNote, deckFixMessage, MAX_DECK_FIX_ROUNDS, reviewDeck } from "./deck-review";
 import { runWithAiOwner } from "@/lib/server/ai-budget";
-import { ASK_USER_TOOL, CHAT_MAX_STEPS, CHAT_TOOLS, CHAT_TOOL_NAMES, chatSystemPrompt, FINISH_DECK_TOOL, chatToolLabel, evidenceFrom, runChatTool } from "./chat";
+import { ASK_USER_TOOL, CHAT_MAX_STEPS, CHAT_TOOLS, CHAT_TOOL_NAMES, chatStateBlocks, chatSystemPrompt, FINISH_DECK_TOOL, chatToolLabel, evidenceFrom, runChatTool } from "./chat";
 
 const COMMIT_TOOL = {
   type: "function" as const,
@@ -26,6 +26,28 @@ const COMMIT_TOOL = {
   },
 };
 
+/** Data run yang dibaca dari DB, dipakai bersama oleh system prompt dan pesan status. */
+async function loadPromptInputs(run: AgentRunRef) {
+  const operation = parseRunOperation(run.meta);
+  const jobs = await listImageJobs(run.ownerId, { sessionId: run.sessionId, limit: 50 });
+  const availableArt = jobs.filter((job) => job.status === "done" && job.fileId).map(({ fileId, title }) => ({ fileId, title }));
+  const receipt = await prisma.agentRun.findFirst({ where: { id: run.id, ownerId: run.ownerId, kind: "presentasi", sessionId: run.sessionId }, select: { meta: true } });
+  const proposed = !!receipt?.meta && typeof receipt.meta === "object" && !Array.isArray(receipt.meta) && (typeof receipt.meta.proposedRevision === "number" || typeof receipt.meta.committedRevision === "number");
+  return { operation, availableArt, proposed };
+}
+
+async function loadChatInput(run: AgentRunRef, availableArt: { fileId: string | null; title: string }[], proposed: boolean) {
+  const state = await readPresentationState(run.ownerId, run.sessionId);
+  const done = availableArt.flatMap((item) => item.fileId ? [{ fileId: item.fileId, title: item.title }] : []);
+  // Documents themselves are not images; only the pictures embedded in them can go on slides.
+  const attached = [...(state.source?.figures ?? []), ...(state.materials ?? []).flatMap((item) => [
+    ...(/\.(png|jpe?g)$/i.test(item.fileName) ? [{ fileId: item.fileId, title: item.title }] : []),
+    ...(item.images ?? []).map((image) => ({ fileId: image.fileId, title: image.title })),
+  ])];
+  const art = [...done, ...attached.filter((item) => !done.some((known) => known.fileId === item.fileId))];
+  return { state, availableArt: art, proposalPending: proposed || !!state.proposal };
+}
+
 // Chat turns add read/plan/ask tools. Spending on images stays a separate, user-approved step.
 export const presentasiAgentDriver: AgentDriver = {
   kind: "presentasi",
@@ -33,23 +55,12 @@ export const presentasiAgentDriver: AgentDriver = {
   askUserTool: ASK_USER_TOOL,
   temperature: 0.6,
   maxTokens: 16000,
+  // System prompt hanya aturan tetap per run; deck, aset, status proposal masuk lewat stateBlocks.
   async systemPrompt(run) {
     const operation = parseRunOperation(run.meta);
-    const project = await getPresentation(run.ownerId, run.sessionId);
-    const jobs = await listImageJobs(run.ownerId, { sessionId: run.sessionId, limit: 50 });
-    const availableArt = jobs.filter((job) => job.status === "done" && job.fileId).map(({ fileId, title }) => ({ fileId, title }));
-    const receipt = await prisma.agentRun.findFirst({ where: { id: run.id, ownerId: run.ownerId, kind: "presentasi", sessionId: run.sessionId }, select: { meta: true } });
-    const proposed = receipt?.meta && typeof receipt.meta === "object" && !Array.isArray(receipt.meta) && (typeof receipt.meta.proposedRevision === "number" || typeof receipt.meta.committedRevision === "number");
     if (operation.operation === "chat") {
       const state = await readPresentationState(run.ownerId, run.sessionId);
-      const done = availableArt.flatMap((item) => item.fileId ? [{ fileId: item.fileId, title: item.title }] : []);
-      // Documents themselves are not images; only the pictures embedded in them can go on slides.
-      const attached = [...(state.source?.figures ?? []), ...(state.materials ?? []).flatMap((item) => [
-        ...(/\.(png|jpe?g)$/i.test(item.fileName) ? [{ fileId: item.fileId, title: item.title }] : []),
-        ...(item.images ?? []).map((image) => ({ fileId: image.fileId, title: image.title })),
-      ])];
-      const art = [...done, ...attached.filter((item) => !done.some((known) => known.fileId === item.fileId))];
-      return chatSystemPrompt({ state, availableArt: art, proposalPending: !!proposed || !!state.proposal });
+      return chatSystemPrompt({ state, availableArt: [], proposalPending: false });
     }
     return [
       "Anda menyusun presentasi ringkas berbahasa Indonesia. Satu-satunya tindakan adalah commit_deck, maksimum satu proposal berhasil per run. Tool hanya menyiapkan pratinjau: deck aktif tidak berubah sampai pengguna menerima proposal. Jangan klaim deck telah diganti atau proposal telah diterima. Jangan klaim berhasil tanpa hasil tool success:true.",
@@ -62,12 +73,21 @@ export const presentasiAgentDriver: AgentDriver = {
       operation.operation === "generate"
         ? `Susun deck lengkap maksimum 12 slide${operation.slideCount ? `, tepat ${operation.slideCount} slide` : ""}. Gunakan deck.id yang ada.${operation.motion !== undefined ? ` Pengguna memilih motion=${operation.motion}; terapkan persis pada visual.motion semua slide yang tidak terkunci, termasuk none yang berarti tanpa animasi.` : ""} Kirim hanya {deck} ke tool.`
         : `Revisi hanya slide ID ${operation.slideId}. Kirim hanya {slide} ke tool. Preserve=${operation.preserve}: content mempertahankan title/eyebrow/body/notes/source, layout/visual/art boleh berubah dengan aset diizinkan; design mempertahankan layout/visual/art/adjustments persis termasuk field yang tidak ada, isi boleh berubah; none isi dan layout/visual/art boleh berubah. ID/locked, deck.artDirection dan deck.palette selalu tetap dalam revisi slide.`,
-      proposed ? "Proposal sudah disiapkan. Jangan panggil tool lagi. Sampaikan ringkasan singkat dan minta pengguna meninjau pratinjau sebelum menerima." : "Panggil tool saat hasil valid siap. Jika ditolak, perbaiki sekali tanpa melanggar aturan.",
+      "STATUS KERJA. Aplikasi mengirim data terbaru sebagai pesan \"STATUS KERJA TERBARU\" di percakapan (bagian status, deck, gambar, permintaan). Status paling akhir yang berlaku.",
       UNTRUSTED_DATA_NOTICE,
-      wrapUntrusted("Deck saat ini", JSON.stringify(project.deck), { maxChars: 100000 }),
-      wrapUntrusted("Aset gambar selesai milik pengguna untuk presentasi ini", JSON.stringify(availableArt), { maxChars: 16000 }),
-      wrapUntrusted("Permintaan dan bahan pengguna", JSON.stringify(operation), { maxChars: 50000 }),
     ].join("\n\n");
+  },
+  async stateBlocks(run) {
+    const { operation, availableArt, proposed } = await loadPromptInputs(run);
+    if (operation.operation === "chat") return chatStateBlocks(await loadChatInput(run, availableArt, proposed), run.id);
+    const project = await getPresentation(run.ownerId, run.sessionId);
+    const wrap = (label: string, content: unknown, maxChars: number) => wrapUntrusted(label, JSON.stringify(content), { maxChars, nonce: stableNonce(run.id, label) });
+    return [
+      { key: "status", text: proposed ? "Proposal sudah disiapkan. Jangan panggil tool lagi. Sampaikan ringkasan singkat dan minta pengguna meninjau pratinjau sebelum menerima." : "Panggil tool saat hasil valid siap. Jika ditolak, perbaiki sekali tanpa melanggar aturan." },
+      { key: "deck", text: wrap("Deck saat ini", project.deck, 100000) },
+      { key: "gambar", text: wrap("Aset gambar selesai milik pengguna untuk presentasi ini", availableArt, 16000) },
+      { key: "permintaan", text: wrap("Permintaan dan bahan pengguna", operation, 50000) },
+    ];
   },
   describeToolCall: (name) => chatToolLabel(name) ?? "Memvalidasi dan menyiapkan pratinjau presentasi...",
   async runTool(name, args, ctx) {

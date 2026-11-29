@@ -946,12 +946,21 @@ model AiUsage {
   kind         String   @default("chat")
   inputTokens  Int      @default(0) @map("input_tokens")
   outputTokens Int      @default(0) @map("output_tokens")
+  /// Token baca/tulis cache provider (2026-11-28). Tulis cache di MindAku ±16x harga input.
+  cacheReadTokens  Int  @default(0) @map("cache_read_tokens")
+  cacheWriteTokens Int  @default(0) @map("cache_write_tokens")
+  /// ID agent run + nomor langkah, kosong untuk panggilan di luar agent.
+  runId        String?  @map("run_id")
+  step         Int?
+  /// Objek usage mentah dari provider (hanya angka).
+  usageRaw     Json?    @map("usage_raw")
   actual       Boolean  @default(false)
   ok           Boolean  @default(true)
   createdAt    DateTime @default(now()) @map("created_at")
 
   @@index([createdAt])
   @@index([ownerId, createdAt])
+  @@index([runId])
   @@map("ai_usage")
 }
 
