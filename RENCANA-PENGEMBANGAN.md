@@ -81,6 +81,9 @@ Terakhir diperbarui: 2026-11-29
 | K25 | Id model | Belum diganti (tetap `claude-sonnet-5`). | Disetujui 2026-11-28 |
 | K26 | Hemat cache AI | Kerjakan perbaikan 1–4 sekaligus di branch terpisah (bagian 26). | Disetujui 2026-11-28 |
 | K27 | Cache MindAku | Tidak bisa dimatikan (jawaban admin MindAku 2026-11-29). Hemat dengan memakai ulang awal prompt dan memperkecil prompt. Audit laporan: kerjakan usulan 1, 2, 3 (bagian 28). | Disetujui 2026-11-29 |
+| K28 | Ilustrasi Laporan | **Tidak dibuat otomatis** (gpt-image-2 $1 per gambar, setara seluruh teks laporan). Placeholder tetap; gambar dibuat bila pengguna meminta lewat asisten Laporan (bagian 30). | Disetujui 2026-11-29 |
+| K29 | Penyedia gambar | Konfigurasi gambar dipisah dari teks (`AI_IMAGE_BASE_URL`, `AI_IMAGE_API_KEY`, `AI_MODEL_IMAGE`; env diisi pemilik). Mutu dreamshaper-8-lcm (gratis di z0ne) diuji dulu oleh pemilik sebelum dipakai. | Disetujui 2026-11-29 |
+| K30 | Batas output bab | Bab Laporan mode lengkap 8.000 → 16.000 token, turun otomatis ke 8.000 bila provider menolak (bagian 30). | Disetujui 2026-11-29 |
 
 ## 4. Rancangan ringkas per fitur
 
@@ -1195,7 +1198,7 @@ letak titik cache otomatis MindAku.
 - Auditor akhir masih gagal: output tepat 8.000 token, lalu "Jawaban auditor bukan JSON yang valid" (±$0,21 terbuang).
   Angka Reasoning di MindAku = 0, jadi 8.000 token itu kemungkinan besar teks jawaban. Ditangani di bagian 29.
 
-## 29. Auditor akhir Laporan: JSON vonis tidak lagi dibuang saat terpotong (2026-11-29, belum di-commit, branch `fix/auditor-akhir-json`)
+## 29. Auditor akhir Laporan: JSON vonis tidak lagi dibuang saat terpotong (2026-11-29, SELESAI, commit `3891d6c`)
 
 Disetujui pemilik (usulan 1–3). Hanya `src/lib/report/final-review.ts` dan tesnya yang diubah; `max_tokens` tetap 8.000.
 1. Prompt `reviewReport`: jawaban harus satu objek JSON yang dimulai "{" dan diakhiri "}", tanpa pengantar atau blok
@@ -1216,3 +1219,45 @@ Disetujui pemilik (usulan 1–3). Hanya `src/lib/report/final-review.ts` dan tes
   `tsc` bersih, eslint bersih pada file yang diubah, 375/375 tes lulus.
 - Perlu dicek setelah deploy: isi log auditor akhir pada laporan berikutnya (finish_reason dan awal jawaban) untuk
   memastikan penyebab 8.000 token output.
+- Status: SELESAI, commit `3891d6c`, deploy hijau (2026-11-29).
+
+## 30. Hemat gambar AI dan batas output bab (2026-11-29, belum di-commit, branch `perf/gambar-dan-bab-hemat`)
+
+**Data (ai_usage 30 hari + log MindAku akun web, 2026-11-29):**
+- Tarif MindAku menurut daftar harga: claude-sonnet-5 input/output/baca cache $0,70, tulis cache $4,00 per 1 juta;
+  deepseek-v4-pro $0,60 semua; gpt-image-2 $1,00. Yang tertagih di log 29/11: tulis cache sonnet ±$6,40 per 1 juta
+  (di atas daftar harga) dan gpt-image-2 **$1,00 per gambar** (±21–30 dtk).
+- Perkiraan 30 hari: gambar AI 20 × $1 = ±$20 (pos terbesar); `report-step` sonnet ±$6,9 (sebelum bagian 28–29);
+  agent Laporan ±$3,2; agent Presentasi ±$0,7; sisanya < $0,4. Diagram/UML tidak muncul di `ai_usage` (belum dicek:
+  tidak dipakai atau tidak tercatat).
+- Ilustrasi Laporan otomatis 1–2 gambar per laporan = $1–2, setara/lebih mahal dari seluruh teks laporan (±$1,10).
+- 3 dari 4 bab laporan bunga mentok 8.000 token lalu dilanjutkan; tiap lanjutan membaca ulang ±21 ribu token dan
+  menulis ±7–9 ribu token teks lama ke cache (±$0,06 dan ±30 dtk per lanjutan).
+- **Temuan penting:** `client.ts` membatasi `max_tokens` semua panggilan chat ke 8.000 (`MAX_OUTPUT_TOKENS_CAP`), dan
+  `ai-budget.ts` menolak > 8.000. Jadi batas audit bab 32.000 dari bagian 28 **tidak pernah berlaku** di produksi
+  (diam-diam dipotong ke 8.000). Diperbaiki di sini.
+
+**Perubahan:**
+1. K28 `report-jobs.ts`: ilustrasi Laporan tidak lagi memulai job gambar. Log job mencatat "N ilustrasi AI tidak dibuat
+   otomatis…"; placeholder tetap dan finalisasi tetap memasang gambar bila pengguna membuatnya lewat asisten Laporan.
+2. K29 `client.ts`: penyedia gambar opsional terpisah (`AI_IMAGE_BASE_URL`, `AI_IMAGE_API_KEY`). Tanpa
+   `AI_IMAGE_BASE_URL` perilaku sama seperti sebelumnya. Bila diisi: gambar hanya boleh ke URL itu dengan key-nya
+   sendiri (key MindAku tidak dipakai sebagai cadangan), chat tetap hanya ke `AI_BASE_URL`; kuota harian dan `ai_usage`
+   tetap tercatat lewat `budgetedAiFetch`. Parameter `quality` hanya dikirim untuk model `gpt-image*`; `ai-budget.ts`
+   tetap mewajibkan "low" untuk gpt-image dan menolak mutu lebih tinggi untuk model lain. `.env.local.example` dan
+   `DEPLOYMENT.md` diperbarui (dokumentasi saja, env produksi tidak diubah).
+3. K30 `generate-report.ts`: `CHAPTER_MAX_TOKENS` 16.000 (mode lengkap); bila provider menolak (HTTP 400) dicoba
+   lagi dengan 8.000. Batas keras output `MAX_OUTPUT_TOKENS` di `ai-budget.ts` dan `client.ts` dinaikkan 8.000 → 32.000
+   (env `AI_MAX_OUTPUT_TOKENS_CAP` tetap bisa menurunkan; **bila env itu diisi 8000, batas lama tetap berlaku**).
+- Tes: `scripts/security-ai.test.ts` (penyedia gambar terpisah, key tidak bocor, chat 32.000 tidak dipotong, aturan
+  quality), `scripts/report-audit-cost.test.ts` (ilustrasi tidak otomatis, bab 16.000), `scripts/final-review.test.ts`
+  (urutan fallback 16.000 → 8.000). Tanpa API sungguhan. `tsc` bersih, eslint bersih, 378/378 tes lulus.
+- Catatan: perkiraan biaya rupiah di panel admin (`ai-cost.ts`) tetap memakai harga gambar dari konfigurasi admin,
+  jadi gambar dari penyedia gratis tetap terhitung berbayar di perkiraan sampai harga di panel diubah.
+
+**Belum dikerjakan (perlu keputusan/uji pemilik):**
+- Uji mutu dreamshaper-8-lcm di Studio z0ne. Bila layak: isi env gambar; prompt gambar Presentasi masih berbahasa
+  Indonesia dan perlu versi Inggris untuk model berbasis Stable Diffusion; peran "cutout" butuh latar transparan.
+- Rancangan: bahan/referensi bab dibuat sama untuk semua bab agar awal prompt bab terbaca dari cache (bab kedua dst.
+  tidak menulis ulang ±20 ribu token). Belum diusulkan rinci; ada risiko mutu karena bahan tidak lagi dipilih per bab.
+- Cek pencatatan biaya Diagram/UML.

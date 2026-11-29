@@ -107,10 +107,16 @@ test("allowances include UTF8 input, tools, full output, vision and premium weig
   const review = estimateAiCharge({ ...body, model: "review" }, "chat", "fast");
   assert.equal(review.units, (review.inputTokens + review.outputTokens) * 5);
   assert.ok(estimateAiCharge({ ...body, messages: [{ content: [{ image_url: { url: "data:image/png;base64,AA==" } }] }] }, "chat", "fast").inputTokens > 32768);
-  for (const output of [NaN, Infinity, -1, 0, 8001]) assert.throws(() => estimateAiCharge({ ...body, max_tokens: output }, "chat", "fast"), AiBudgetError);
+  for (const output of [NaN, Infinity, -1, 0, 32_001]) assert.throws(() => estimateAiCharge({ ...body, max_tokens: output }, "chat", "fast"), AiBudgetError);
+  assert.equal(estimateAiCharge({ ...body, max_tokens: 32_000 }, "chat", "fast").outputTokens, 32_000, "audit bab s.d. 32.000 tidak boleh ditolak");
   assert.throws(() => estimateAiCharge({ ...body, n: 2 }, "chat", "fast"), AiBudgetError);
   assert.throws(() => estimateAiCharge({ ...body, messages: [{ content: "x".repeat(300000) }] }, "chat", "fast"), AiBudgetError);
   assert.throws(() => estimateAiCharge({ model: "image", n: 2, size: "1024x1024", quality: "low" }, "image", "fast"), AiBudgetError);
+  // gpt-image wajib quality low; model gambar lain boleh tanpa quality, tetapi tidak boleh minta mutu lebih tinggi.
+  assert.throws(() => estimateAiCharge({ model: "gpt-image-2", n: 1, size: "1024x1024" }, "image", "fast"), AiBudgetError);
+  assert.throws(() => estimateAiCharge({ model: "gpt-image-2", n: 1, size: "1024x1024", quality: "high" }, "image", "fast"), AiBudgetError);
+  assert.equal(estimateAiCharge({ model: "dreamshaper-8-lcm", n: 1, size: "1024x1024" }, "image", "fast").kind, "image");
+  assert.throws(() => estimateAiCharge({ model: "dreamshaper-8-lcm", n: 1, size: "1024x1024", quality: "high" }, "image", "fast"), AiBudgetError);
   for (const value of ["NaN", "Infinity", "0", "-1", "1.5"]) assert.throws(() => budgetLimit(value, 10), AiBudgetError);
 });
 
@@ -281,6 +287,52 @@ test("transport charges before network, charges failures, denies other SDK surfa
   } finally {
     globalThis.fetch = previousFetch;
     if (previousDirectory === undefined) delete process.env.AI_BUDGET_DIR; else process.env.AI_BUDGET_DIR = previousDirectory;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("penyedia gambar terpisah: gambar ke AI_IMAGE_BASE_URL dengan key sendiri, chat tetap ke penyedia teks", async () => {
+  const { AI_MODEL_FAST, AI_MODEL_IMAGE, aiClient, budgetedAiFetch, generateImage } = await import("../src/lib/ai/client.ts");
+  const directory = await mkdtemp(path.join(os.tmpdir(), "security-ai-image-"));
+  const saved = Object.fromEntries(["AI_BUDGET_DIR", "AI_API_KEY", "AI_BASE_URL", "AI_IMAGE_BASE_URL", "AI_IMAGE_API_KEY"].map((key) => [key, process.env[key]]));
+  const previousFetch = globalThis.fetch;
+  const seen: Array<{ url: string; auth: string | null; body: Record<string, unknown> }> = [];
+  Object.assign(process.env, { AI_BUDGET_DIR: directory, AI_API_KEY: "text-key", AI_BASE_URL: "https://text.example/v1", AI_IMAGE_BASE_URL: "https://img.example/v1" });
+  delete process.env.AI_IMAGE_API_KEY;
+  globalThis.fetch = async (input, init) => {
+    seen.push({ url: String(input instanceof Request ? input.url : input), auth: new Headers(init?.headers).get("authorization"), body: JSON.parse(String(init?.body)) });
+    throw new Error("offline transport failure");
+  };
+  try {
+    await runWithAiBudgetLock(createOfflineLock(), () => runWithAiOwner("image-owner", "test", async () => {
+      // Key teks tidak boleh terkirim ke penyedia gambar lain.
+      await assert.rejects(generateImage("kucing"), /AI_IMAGE_API_KEY belum diatur/);
+      assert.equal(seen.length, 0);
+      process.env.AI_IMAGE_API_KEY = "image-key";
+      await assert.rejects(generateImage("kucing"));
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].url, "https://img.example/v1/images/generations");
+      assert.equal(seen[0].auth, "Bearer image-key");
+      assert.equal(seen[0].body.model, AI_MODEL_IMAGE);
+      assert.equal(seen[0].body.quality, "low", "gpt-image tetap kualitas low");
+
+      const image = { method: "POST", body: JSON.stringify({ model: AI_MODEL_IMAGE, prompt: "x", n: 1, size: "1024x1024", quality: "low" }) };
+      const chat = { method: "POST", body: JSON.stringify({ model: AI_MODEL_FAST, max_tokens: 100, messages: [{ role: "user", content: "x" }] }) };
+      await assert.rejects(budgetedAiFetch("https://text.example/v1/chat/completions", chat), /offline transport failure/);
+      await assert.rejects(budgetedAiFetch("https://text.example/v1/images/generations", image), AiBudgetError);
+      await assert.rejects(budgetedAiFetch("https://img.example/v1/chat/completions", chat), AiBudgetError);
+      await assert.rejects(budgetedAiFetch("https://other.invalid/v1/images/generations", image), AiBudgetError);
+      assert.equal(seen.length, 2);
+
+      // Batas output tidak lagi dipotong diam-diam ke 8.000 (audit bab s.d. 32.000, bab 16.000).
+      await assert.rejects(aiClient.chat.completions.create({ model: AI_MODEL_FAST, max_tokens: 32_000, messages: [{ role: "user", content: "x" }] }));
+      assert.equal(seen.at(-1)?.url, "https://text.example/v1/chat/completions");
+      assert.equal(seen.at(-1)?.auth, "Bearer text-key");
+      assert.equal(seen.at(-1)?.body.max_tokens, 32_000);
+    }));
+  } finally {
+    globalThis.fetch = previousFetch;
+    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
     await rm(directory, { recursive: true, force: true });
   }
 });

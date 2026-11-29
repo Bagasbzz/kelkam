@@ -113,6 +113,23 @@ test("system prompt audit identik untuk semua bab; data per bab ada di pesan use
   assert.equal(user.referensi, undefined);
 });
 
+test("ilustrasi Laporan tidak lagi dibuat otomatis ($1 per gambar)", () => {
+  const source = readFileSync(new URL("../src/lib/report/report-jobs.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /startImageJob/);
+  assert.match(source, /ilustrasi AI tidak dibuat otomatis/);
+});
+
+test("bab ditulis dengan batas output 16.000 agar tidak perlu panggilan lanjutan", async () => {
+  calls.length = 0;
+  reply = () => `## Pendahuluan\n\n### 1.1 Latar\n\n${"Perpustakaan kampus membutuhkan sistem yang tertib (Smith, 2020). ".repeat(30)}`;
+  const result = await report.generateChapter(project, { index: 0, total: 2, section: { id: "intro", title: "Pendahuluan", purpose: "Latar belakang", requiredDiagrams: [] }, previousSummaries: [], mode: "lengkap" });
+  reply = (request) => JSON.parse(request.messages[1].content).bab;
+  assert.equal(report.CHAPTER_MAX_TOKENS, 16_000);
+  assert.ok(calls.length >= 1);
+  assert.ok(calls.every((call) => call.request.max_tokens === 16_000), JSON.stringify(calls.map((call) => call.request.max_tokens)));
+  assert.equal(result.source, "ai");
+});
+
 test("auditor akhir diberi ruang output 8.000 agar JSON vonis tidak terpotong", async () => {
   let maxTokens = 0;
   const review = load<typeof Review>("../src/lib/report/final-review.ts", {

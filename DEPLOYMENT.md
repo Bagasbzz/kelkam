@@ -107,6 +107,8 @@ Di Setup Node.js App → app → **Environment Variables**:
 | `AI_MODEL_FAST` | `deepseek-v4-pro` |
 | `AI_MODEL_REVIEW` | `claude-sonnet-5` |
 | `AI_MODEL_IMAGE` | `gpt-image-2` |
+| `AI_IMAGE_BASE_URL` | opsional; kosong = gambar lewat `AI_BASE_URL` |
+| `AI_IMAGE_API_KEY` | wajib bila `AI_IMAGE_BASE_URL` diisi |
 | `AI_REPORT_TIMEOUT_MS` | `25000` |
 | `UPLOAD_DIR` | `/home/USERNAME/keluhkampus.my.id/uploads` |
 | `MATERIALS_DIR` | `/home/USERNAME/keluhkampus-data/course-materials` |

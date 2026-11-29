@@ -351,6 +351,13 @@ const CONTINUATION_TIMEOUT_MS = Number(process.env.AI_CONTINUATION_TIMEOUT_MS ||
 export const CHAPTER_STEP_BUDGET_MS = Number(process.env.AI_CHAPTER_BUDGET_MS || 300_000);
 const AUDIT_TIMEOUT_MS = Number(process.env.AI_AUDIT_TIMEOUT_MS || 150_000);
 const MAX_CONTINUATIONS = 3;
+/**
+ * Batas output bab (mode lengkap). 8.000 lama membuat bab mentok lalu dilanjutkan: tiap lanjutan mengirim ulang
+ * prompt + teks yang sudah ada dan menulisnya ke cache MindAku (±$0,06 dan ±30 dtk per lanjutan, log 2026-11-29).
+ */
+export const CHAPTER_MAX_TOKENS = 16_000;
+/** Batas lama; dipakai bila provider menolak batas output yang lebih besar (HTTP 400). */
+const FALLBACK_MAX_TOKENS = 8_000;
 /** Batas atas output audit bab. Audit menulis ulang seluruh bab, jadi 6.000 lama sering terpotong lalu dibuang. */
 export const AUDIT_MAX_TOKENS = 32_000;
 
@@ -485,13 +492,13 @@ async function streamChapter(
   // the stream) needs far longer, so every call here carries the chapter's own time budget.
   const requestOptions = () => ({ signal: controller.signal, maxRetries: 0, timeout: Math.max(5_000, timeoutMs) });
   let text = "";
-  const run = async (variant: "full" | "bare") => {
+  const run = async (variant: "full" | "bare", maxTokens: number) => {
     const stream = await aiClient.chat.completions.create(
       {
         model: params.model,
         messages: params.messages,
         temperature: params.temperature,
-        max_tokens: params.maxTokens,
+        max_tokens: maxTokens,
         stream: true,
         // Some OpenAI-compatible gateways reject stream_options/reasoning_effort with HTTP 400; "bare" omits both.
         ...(variant === "full" ? { stream_options: { include_usage: true }, reasoning_effort: "low" as const } : {}),
@@ -515,9 +522,9 @@ async function streamChapter(
     onDelta(text);
     return { text, finishReason, usage };
   };
-  const plain = async () => {
+  const plain = async (maxTokens: number) => {
     const completion = await aiClient.chat.completions.create(
-      { model: params.model, messages: params.messages, temperature: params.temperature, max_tokens: params.maxTokens },
+      { model: params.model, messages: params.messages, temperature: params.temperature, max_tokens: maxTokens },
       requestOptions(),
     );
     const choice = completion.choices?.[0];
@@ -531,13 +538,21 @@ async function streamChapter(
   };
   try {
     let result: { text: string; finishReason: string; usage: number } | undefined;
-    for (const variant of ["full", "bare"] as const) {
+    // Bentuk permintaan dicoba berurutan; bila provider menolak (HTTP 400) batas output besar, turun ke 8.000 lama.
+    const shapes: Array<{ variant: "full" | "bare"; maxTokens: number }> = [
+      { variant: "full", maxTokens: params.maxTokens },
+      { variant: "bare", maxTokens: params.maxTokens },
+      ...(params.maxTokens > FALLBACK_MAX_TOKENS ? [{ variant: "bare" as const, maxTokens: FALLBACK_MAX_TOKENS }] : []),
+    ];
+    let plainMaxTokens = params.maxTokens;
+    for (const shape of shapes) {
+      plainMaxTokens = shape.maxTokens;
       try {
-        result = await run(variant);
+        result = await run(shape.variant, shape.maxTokens);
         break;
       } catch (error) {
         if (controller.signal.aborted || text) throw error;
-        onNote(`Streaming (${variant}) ditolak provider: ${describe(error)}`);
+        onNote(`Streaming (${shape.variant}, max ${shape.maxTokens}) ditolak provider: ${describe(error)}`);
         // Only a rejected request shape is worth another shape; timeouts/network go straight to the plain request.
         if ((error as { status?: unknown })?.status !== 400) break;
       }
@@ -546,7 +561,7 @@ async function streamChapter(
       if (controller.signal.aborted) throw new ChapterTimeoutError(`Timeout ${Math.round(timeoutMs / 1000)}s`, text);
       if (result) onNote(`Streaming ${params.model} tidak menghasilkan teks (finish=${result.finishReason}), mencoba permintaan biasa`);
       // Permintaan biasa otomatis beralih ke model cepat bila model penulis mengembalikan isi kosong (lihat client.ts).
-      result = await plain();
+      result = await plain(plainMaxTokens);
     }
     return result;
   } catch (error) {
@@ -839,7 +854,7 @@ ${useMatrix ? `13. MATRIKS PENELITIAN tersedia (matriksPenelitian). ${/tinjauan|
 
   const model = isRingkas ? AI_MODEL_FAST : AI_MODEL;
   // Ruang ekstra: Claude di gateway menghitung "thinking" tersembunyi ke dalam max_tokens.
-  const maxTokens = isRingkas ? 2400 : 8000;
+  const maxTokens = isRingkas ? 2400 : CHAPTER_MAX_TOKENS;
   const emit = input.onEvent ?? (() => {});
   const onPartial = input.onPartial ?? (() => {});
 

@@ -43,7 +43,7 @@ import {
 import { generateUmlForReport, isUmlDiagramType } from "@/lib/uml/pipeline";
 import { diagramToSvg, summarizeDiagram } from "@/lib/uml/render-svg";
 import { generateConceptForReport, isConceptDiagramType } from "@/lib/uml/render-concept";
-import { startImageJob, listImageJobs } from "@/lib/server/image-jobs";
+import { listImageJobs } from "@/lib/server/image-jobs";
 import { sanitizeForPersistence } from "@/lib/security/redact-secrets";
 import { sanitizePublicErrorText, toPublicErrorMessage } from "@/lib/errors";
 import { stripDashes } from "@/lib/ai/client";
@@ -474,8 +474,12 @@ export async function startReportJob(project: unknown, ownerId: string, mode: Re
   if (skipped > 0) {
     log.push({ t: new Date().toISOString(), level: "info", msg: `${skipped} diagram sudah approved/tipe tak dikenal → tidak dibuat ulang` });
   }
-  // Ilustrasi (gambar AI) dijalankan paralel di background; tidak memblokir bab.
+  // Ilustrasi (gambar AI) TIDAK dibuat otomatis (2026-11-29): $1 per gambar, setara seluruh teks laporan.
+  // Placeholder [Gambar: …] tetap ditulis; pengguna bisa meminta gambarnya lewat asisten Laporan.
   const illustrations = compact.figures.filter((figure) => figure.prompt && !figure.done);
+  if (illustrations.length) {
+    log.push({ t: new Date().toISOString(), level: "info", msg: `${illustrations.length} ilustrasi AI tidak dibuat otomatis; placeholder tetap ada dan gambarnya bisa diminta lewat asisten Laporan` });
+  }
   const withAudit = mode === "lengkap" && !deterministic;
 
   type StepSeed = { sectionId: string | null; title: string };
@@ -534,16 +538,6 @@ export async function startReportJob(project: unknown, ownerId: string, mode: Re
     include: { steps: { orderBy: { index: "asc" } } },
   });
   });
-
-  // Admission must succeed before creating any paid child work.
-  const sessionId = isRecord(safeProject) && typeof safeProject.reportSessionId === "string" ? safeProject.reportSessionId : undefined;
-  for (const figure of illustrations) {
-    try {
-      await startImageJob({ ownerId, prompt: `${figure.prompt}\n\nStyle: clean technical illustration for an academic report, white background, flat vector look, high contrast, minimal text, no watermark.`, title: figure.title, sessionId });
-    } catch (error) {
-      await appendLog(id, log, "warn", `Ilustrasi "${figure.title}" tidak dimulai: ${toPublicErrorMessage(error, "gagal")}`);
-    }
-  }
 
   return toPublic(row);
 }

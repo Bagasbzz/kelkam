@@ -98,7 +98,7 @@ test("only light issues still pass, and an unavailable auditor falls back to loc
 });
 
 test("chapter writing survives a gateway that rejects streaming and gives the plain request the chapter budget", async () => {
-  const calls: Array<{ stream: boolean; timeout?: number; extra: boolean }> = [];
+  const calls: Array<{ stream: boolean; timeout?: number; extra: boolean; maxTokens: unknown }> = [];
   const writer = load<typeof Report>("../src/lib/report/generate-report.ts", {
     "@/lib/report/report-intent": intent,
     "@/lib/report/figure-placeholders": figures,
@@ -108,7 +108,7 @@ test("chapter writing survives a gateway that rejects streaming and gives the pl
       stripThinking: (value: string) => value || "",
       stripDashes: (value: string) => value,
       aiClient: { chat: { completions: { create: async (body: Record<string, unknown>, options: { timeout?: number }) => {
-        calls.push({ stream: Boolean(body.stream), timeout: options?.timeout, extra: "stream_options" in body });
+        calls.push({ stream: Boolean(body.stream), timeout: options?.timeout, extra: "stream_options" in body, maxTokens: body.max_tokens });
         if (body.stream) throw Object.assign(new Error("400 unsupported parameter"), { status: 400 });
         return { choices: [{ message: { content: `## Pendahuluan\n\n${"Kalimat lengkap tentang topik ini. ".repeat(40)}` }, finish_reason: "stop" }], usage: { total_tokens: 10 } };
       } } } },
@@ -119,8 +119,9 @@ test("chapter writing survives a gateway that rejects streaming and gives the pl
   const notes: string[] = [];
   const result = await writer.generateChapter(project, { index: 0, total: 3, section: { id: "intro", title: "Pendahuluan", purpose: "Latar belakang", requiredDiagrams: [] }, previousSummaries: [], mode: "lengkap", onEvent: (note: string) => notes.push(note) });
   assert.equal(result.source, "ai");
-  assert.deepEqual(calls.map((call) => [call.stream, call.extra]), [[true, true], [true, false], [false, false]]);
-  assert.ok((calls[2].timeout ?? 0) > 35_000, "plain request must not inherit the 35 s client default");
+  // full 16.000 → bare 16.000 → bare 8.000 (batas lama bila batas besar ditolak) → permintaan biasa 8.000.
+  assert.deepEqual(calls.map((call) => [call.stream, call.extra, call.maxTokens]), [[true, true, 16000], [true, false, 16000], [true, false, 8000], [false, false, 8000]]);
+  assert.ok((calls[3].timeout ?? 0) > 35_000, "plain request must not inherit the 35 s client default");
   assert.ok(notes.some((note) => /HTTP 400/.test(note)));
 });
 

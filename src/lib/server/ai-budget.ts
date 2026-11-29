@@ -24,6 +24,12 @@ export function budgetLimit(value: string | undefined, fallback: number): number
 }
 
 export interface BudgetCharge { model: string; kind: "chat" | "image"; inputTokens: number; outputTokens: number; units: number; provider?: string }
+
+/**
+ * Batas keras output per panggilan chat. 8.000 (dulu) diam-diam memotong audit bab (s.d. 32.000)
+ * dan bab panjang (16.000) sehingga hasilnya terpotong lalu dibuang atau dilanjutkan dengan panggilan mahal.
+ */
+export const MAX_OUTPUT_TOKENS = 32_000;
 export interface BudgetLimits { userUnits: number; globalUnits: number; userCalls: number; globalCalls: number; userImages: number; globalImages: number }
 interface Counter { units: number; calls: number; images: number }
 interface Ledger { version: 1; day: string; total: Counter; users: Record<string, Counter>; events: Array<Record<string, string | number>> }
@@ -104,8 +110,10 @@ export function estimateAiCharge(body: Record<string, unknown>, kind: "chat" | "
   const inputTokens = Math.ceil(bytes / 3) + images * 32_768 + 1024;
   const requested = body.max_completion_tokens ?? body.max_tokens;
   const outputTokens = kind === "image" ? 0 : Number(requested);
-  if (kind === "chat" && (!Number.isSafeInteger(outputTokens) || outputTokens < 1 || outputTokens > 8000 || (body.n !== undefined && body.n !== 1))) throw new AiBudgetError("Batas output AI tidak valid.");
-  if (kind === "image" && (body.n !== 1 || body.size !== "1024x1024" || body.quality !== "low")) throw new AiBudgetError("Gunakan satu gambar 1024x1024 kualitas low.");
+  if (kind === "chat" && (!Number.isSafeInteger(outputTokens) || outputTokens < 1 || outputTokens > MAX_OUTPUT_TOKENS || (body.n !== undefined && body.n !== 1))) throw new AiBudgetError("Batas output AI tidak valid.");
+  // gpt-image wajib "low" (biaya); model gambar lain (mis. dreamshaper) boleh tanpa parameter quality.
+  const quality = /^gpt-image/i.test(body.model) ? body.quality === "low" : body.quality === undefined || body.quality === "low";
+  if (kind === "image" && (body.n !== 1 || body.size !== "1024x1024" || !quality)) throw new AiBudgetError("Gunakan satu gambar 1024x1024 kualitas low.");
   return { model: body.model, kind, inputTokens, outputTokens, units: kind === "image" ? 150_000 + inputTokens : (inputTokens + outputTokens) * (body.model === fastModel ? 1 : 5) };
 }
 

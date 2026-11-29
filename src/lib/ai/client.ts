@@ -1,7 +1,7 @@
 import OpenAI from "openai";
 import { AI_SECURITY_POLICY, AI_SECURITY_POLICY_MARKER, leaksSystemPrompt, sanitizeForPrompt } from "@/lib/ai/guard";
 import { safeFetch } from "@/lib/server/safe-fetch";
-import { AiBudgetError, budgetLimit, estimateAiCharge, getAiOwnerContext, reserveAiBudget } from "@/lib/server/ai-budget";
+import { AiBudgetError, MAX_OUTPUT_TOKENS, budgetLimit, estimateAiCharge, getAiOwnerContext, reserveAiBudget } from "@/lib/server/ai-budget";
 import { recordAiUsage, usageFromResponse } from "@/lib/server/analytics";
 import { assertAiCostAllowed } from "@/lib/server/ai-cost";
 
@@ -41,10 +41,22 @@ function getAiRuntimeConfig() {
   return { apiKey, baseURL };
 }
 
+/**
+ * Penyedia gambar boleh terpisah dari teks (2026-11-29): AI_IMAGE_BASE_URL + AI_IMAGE_API_KEY.
+ * Tanpa AI_IMAGE_BASE_URL gambar memakai penyedia teks seperti sebelumnya. Bila AI_IMAGE_BASE_URL diisi,
+ * key teks TIDAK dipakai sebagai cadangan agar key MindAku tidak terkirim ke penyedia lain.
+ */
+function getAiImageConfig() {
+  const separate = (process.env.AI_IMAGE_BASE_URL || "").trim();
+  if (!separate) return { ...getAiRuntimeConfig(), separate: false };
+  return { apiKey: process.env.AI_IMAGE_API_KEY || "", baseURL: separate, separate: true };
+}
+
 let runtimeClient: OpenAI | null = null;
+let imageClient: OpenAI | null = null;
 
 /** Batas atas output per panggilan (anti penyalahgunaan biaya). Panggilan tanpa max_tokens dapat default. */
-const MAX_OUTPUT_TOKENS_CAP = Math.min(8000, budgetLimit(process.env.AI_MAX_OUTPUT_TOKENS_CAP, 8000));
+const MAX_OUTPUT_TOKENS_CAP = Math.min(MAX_OUTPUT_TOKENS, budgetLimit(process.env.AI_MAX_OUTPUT_TOKENS_CAP, MAX_OUTPUT_TOKENS));
 const DEFAULT_OUTPUT_TOKENS = Math.min(MAX_OUTPUT_TOKENS_CAP, budgetLimit(process.env.AI_DEFAULT_OUTPUT_TOKENS, 2500));
 const LEAK_REPLACEMENT = "Maaf, permintaan itu tidak bisa diproses.";
 
@@ -154,10 +166,19 @@ export async function budgetedAiFetch(input: RequestInfo | URL, rawInit?: Reques
   }
   if (!context) throw new AiBudgetError("Pemilik permintaan AI tidak tersedia.");
   const url = new URL(input instanceof Request ? input.url : String(input));
-  const configured = new URL(getAiRuntimeConfig().baseURL);
-  if (url.origin !== configured.origin) throw new AiBudgetError("Endpoint AI tidak valid.");
-  const basePath = configured.pathname.replace(/\/$/, "");
-  const kind = url.pathname === `${basePath}/chat/completions` ? "chat" : url.pathname === `${basePath}/images/generations` ? "image" : null;
+  // Chat hanya ke penyedia teks; gambar hanya ke penyedia gambar (sama dengan teks bila AI_IMAGE_BASE_URL kosong).
+  const endpoint = (baseURL: string, suffix: string) => {
+    const base = new URL(baseURL);
+    return url.origin === base.origin && url.pathname === `${base.pathname.replace(/\/$/, "")}${suffix}` ? base : null;
+  };
+  const textBase = endpoint(getAiRuntimeConfig().baseURL, "/chat/completions");
+  const imageBase = textBase ? null : endpoint(getAiImageConfig().baseURL, "/images/generations");
+  const configured = textBase ?? imageBase;
+  const kind = textBase ? "chat" : imageBase ? "image" : null;
+  if (!configured) {
+    const known = [getAiRuntimeConfig().baseURL, getAiImageConfig().baseURL].some((baseURL) => new URL(baseURL).origin === url.origin);
+    throw new AiBudgetError(known ? "Operasi provider AI belum didukung." : "Endpoint AI tidak valid.");
+  }
   if (!kind || (init?.method ?? "GET").toUpperCase() !== "POST" || typeof init?.body !== "string" || init.body.length > 16_000_000) throw new AiBudgetError("Operasi provider AI belum didukung.");
   const body = JSON.parse(init.body) as Record<string, unknown>;
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new AiBudgetError("Payload AI tidak valid.");
@@ -276,20 +297,32 @@ export interface GeneratedImage {
   model: string;
 }
 
+/** Klien khusus gambar: penyedia dari getAiImageConfig, tetap lewat budgetedAiFetch (kuota + ai_usage). */
+function getImageClient() {
+  const { apiKey, baseURL, separate } = getAiImageConfig();
+  if (!apiKey) throw new Error(separate ? "AI_IMAGE_API_KEY belum diatur di environment variables." : "AI_API_KEY belum diatur di environment variables.");
+  if (!imageClient) imageClient = new OpenAI({ apiKey, baseURL, maxRetries: 0, timeout: 35_000, fetch: budgetedAiFetch });
+  return imageClient;
+}
+
 /**
  * Generate satu gambar PNG. LAMBAT (~1.5-2.5 menit), jangan panggil dari request
  * HTTP biasa; pakai job background (`src/lib/server/image-jobs.ts`).
  */
 export async function generateImage(prompt: string, options: { size?: "1024x1024" | "1536x1024" | "1024x1536"; quality?: "low" | "medium" | "high"; timeoutMs?: number } = {}): Promise<GeneratedImage> {
-  assertAiConfigured();
-  const response = await aiClient.images.generate({
-    model: AI_MODEL_IMAGE,
-    prompt,
-    n: 1,
-    // Terukur: 1024x1024 low ≈ 95-140 s; medium/1536 bisa >6 menit dan kadang kosong.
-    size: options.size || "1024x1024",
-    quality: options.quality || "low",
-  }, { timeout: options.timeoutMs ?? 240_000, maxRetries: 0 });
+  const client = getImageClient();
+  let response: OpenAI.Images.ImagesResponse;
+  try {
+    response = await client.images.generate({
+      model: AI_MODEL_IMAGE,
+      prompt,
+      n: 1,
+      // Terukur: 1024x1024 low ≈ 95-140 s; medium/1536 bisa >6 menit dan kadang kosong.
+      size: options.size || "1024x1024",
+      // Parameter quality khas gpt-image; model lain (mis. dreamshaper) bisa menolaknya.
+      ...(/^gpt-image/i.test(AI_MODEL_IMAGE) ? { quality: options.quality || "low" } : {}),
+    }, { timeout: options.timeoutMs ?? 240_000, maxRetries: 0 });
+  } catch (error) { rethrowBudgetError(error); }
   const item = response.data?.[0];
   if (!item) throw new Error("Provider tidak mengembalikan gambar.");
   let png: Buffer;
