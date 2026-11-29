@@ -248,7 +248,8 @@ Anda membaca batch ${number + 1} dari ${readable.length}. Nilai isi batch ini; u
         { role: "user" as const, content: JSON.stringify({ ...context, bab: batch }) },
       ],
       temperature: 0,
-      max_tokens: 4000,
+      // 4.000 terlalu kecil: "thinking" gateway ikut dihitung, JSON vonis terpotong → "Auditor AI tidak tersedia".
+      max_tokens: 8000,
     };
     const options = { timeout: REVIEW_TIMEOUT_MS, maxRetries: 0, signal: input.signal };
     let response;

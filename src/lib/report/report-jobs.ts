@@ -1098,7 +1098,7 @@ async function runAuditStep(
       output: result.changed ? result.content : null,
       summary: result.issues.join("; ").slice(0, 400) || null,
       tokensUsed: result.tokensUsed,
-      error: result.changed ? null : "tidak ada perubahan",
+      error: result.changed ? null : result.skipped ?? "tidak ada perubahan",
       finishedAt: new Date(),
     },
   });
@@ -1247,7 +1247,7 @@ async function runFixStep(
       output: result.changed ? result.content : null,
       summary: `${issues.length} temuan auditor`,
       tokensUsed: result.tokensUsed,
-      error: result.changed ? null : "perbaikan tidak menghasilkan versi yang lebih baik",
+      error: result.changed ? null : result.skipped ?? "perbaikan tidak menghasilkan versi yang lebih baik",
       finishedAt: new Date(),
     },
   });

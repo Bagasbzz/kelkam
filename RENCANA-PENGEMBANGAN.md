@@ -80,6 +80,7 @@ Terakhir diperbarui: 2026-11-29
 | K24 | Provider AI | **Kembali sepenuhnya ke MindAku.** Rencana Sumopod (bagian 25) dibatalkan, termasuk `AI_MODEL_VISION` (keputusan diperbarui 2026-11-28). Env diubah sendiri oleh pemilik; AI tidak boleh mengubah env. | Disetujui 2026-11-28 |
 | K25 | Id model | Belum diganti (tetap `claude-sonnet-5`). | Disetujui 2026-11-28 |
 | K26 | Hemat cache AI | Kerjakan perbaikan 1–4 sekaligus di branch terpisah (bagian 26). | Disetujui 2026-11-28 |
+| K27 | Cache MindAku | Tidak bisa dimatikan (jawaban admin MindAku 2026-11-29). Hemat dengan memakai ulang awal prompt dan memperkecil prompt. Audit laporan: kerjakan usulan 1, 2, 3 (bagian 28). | Disetujui 2026-11-29 |
 
 ## 4. Rancangan ringkas per fitur
 
@@ -1139,7 +1140,7 @@ sebelumnya, tulis cache kecil). Biaya cache belum dihitung di panel biaya rupiah
 lulus, commit `4cca249` sudah di main dan aktif di produksi. Uji cache sungguhan (Laporan mode deep + SELECT
 `ai_usage` dengan `run_id IS NOT NULL`) menunggu maintenance dimatikan.
 
-## 27. Verifikasi deploy tetap lulus saat mode maintenance (2026-11-29, belum di-commit)
+## 27. Verifikasi deploy tetap lulus saat mode maintenance (2026-11-29, SELESAI, commit `b94f5f6`, deploy hijau)
 
 **Masalah:** deploy `4cca249` berhasil (`/login` sudah menyajikan rilis baru), tetapi langkah "Verify Active
 Production Release" merah 12 kali dengan HTTP 503. Penyebabnya mode maintenance sedang aktif dan menutup
@@ -1156,3 +1157,33 @@ Production Release" merah 12 kali dengan HTTP 503. Penyebabnya mode maintenance 
 - Tes: `scripts/maintenance.test.ts` (path baru, proxy meloloskan `/api/release`, isi route, logika workflow) dan
   `scripts/deployment.test.ts` disesuaikan (respons baru, daftar halaman). `tsc` bersih, eslint bersih pada file
   yang diubah, 364/364 tes lulus.
+
+## 28. Hemat biaya audit Laporan (2026-11-29, belum di-commit, branch `perf/audit-laporan-hemat`)
+
+**Temuan dari log MindAku dan `ai_usage` (laporan "Aplikasi web chatbot", 2026-11-29 17.53–18.05 WIB):**
+- Tarif hasil hitungan dari log (claude-sonnet-5): input, baca cache, dan output sama-sama $0,70 per 1 juta;
+  tulis cache ±$6,40 per 1 juta (±9x). Baca cache tidak lebih murah, jadi setiap token yang ditulis ke cache adalah
+  biaya tambahan. Cache dinyalakan otomatis oleh MindAku (aplikasi tidak mengirim `cache_control`) dan tidak bisa dimatikan.
+- `ai_usage` mencatat cache dengan benar (cocok dengan log MindAku). `created_at` disimpan dalam UTC.
+- Biaya teks laporan ±$2,76; ±$1,23 terbuang: 4 audit bab mentok batas output 6.000 lalu dibuang ("versi awal
+  dipertahankan"), dan auditor akhir mentok 4.000 sehingga JSON terpotong ("Auditor AI tidak tersedia").
+- Cek lokal menandai "## Bab" yang langsung diikuti "### x.1" sebagai heading kosong. Hampir semua bab jadi dianggap
+  bermasalah (contoh di panel: `heading kosong: "Pendahuluan"`), dan di audit akhir tercatat tingkat "sedang".
+
+**Perubahan:**
+1. `generate-report.ts` `auditOutputBudget`: batas output audit bab mengikuti panjang bab (±3 karakter per token
+   + 4.000), minimal 6.000, maksimal `AUDIT_MAX_TOKENS` 32.000; batas waktu ikut menyesuaikan (150–280 dtk). Bab
+   yang pasti tidak muat tidak dipanggil ke AI. `final-review.ts`: auditor akhir 4.000 → 8.000.
+2. `auditChapter`: bab yang lolos semua cek lokal (tanpa masalah dan tanpa kemiripan sumber) tidak dikirim ke AI.
+   Perbaikan atas temuan auditor akhir tetap selalu dijalankan. Alasan dilewati tercatat di langkah job.
+   `detectChapterIssues`: heading dianggap kosong hanya bila diikuti heading setingkat/lebih tinggi atau akhir teks.
+3. Prompt audit bab: system prompt sama huruf per huruf untuk semua bab dalam satu laporan (aturan + blok referensi
+   bernonce tetap); judul, nomor, placeholder, temuan, dan isi bab dipindah ke pesan user. Referensi dipangkas ke
+   nomor, 3 penulis, tahun, judul, jenis, tingkat baca, dan abstrak 200 karakter (dulu metadata lengkap + abstrak 500).
+- Tes: `scripts/report-audit-cost.test.ts` (tanpa API sungguhan). `tsc` bersih, eslint bersih pada file yang diubah,
+  371/371 tes lulus.
+
+**Belum pasti, perlu dicek setelah deploy:** (a) apakah MindAku menerima `max_tokens` sampai 32.000 untuk
+claude-sonnet-5; bila ditolak, audit gagal seperti sebelumnya tanpa biaya; (b) apakah audit bab kedua dan seterusnya
+membaca cache system prompt (lihat `cache_read_tokens` baris `report-step` audit di `ai_usage`). Itu bergantung pada
+letak titik cache otomatis MindAku.
