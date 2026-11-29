@@ -17,8 +17,23 @@ test("status maintenance divalidasi dan waktu mulai dipertahankan saat pesan dip
 });
 
 test("halaman login, auth, dan halaman maintenance tetap terbuka", () => {
-  for (const path of ["/maintenance", "/login", "/api/auth/login", "/api/auth/me"]) assert.equal(isMaintenanceExemptPath(path), true, path);
-  for (const path of ["/", "/dashboard", "/api/laporan/sessions", "/api/report-jobs/tick", "/superadmin", "/api/admin/maintenance"]) assert.equal(isMaintenanceExemptPath(path), false, path);
+  for (const path of ["/maintenance", "/login", "/api/auth/login", "/api/auth/me", "/api/release"]) assert.equal(isMaintenanceExemptPath(path), true, path);
+  for (const path of ["/", "/dashboard", "/api/laporan/sessions", "/api/report-jobs/tick", "/superadmin", "/api/admin/maintenance", "/api/release/x", "/api/releases"]) assert.equal(isMaintenanceExemptPath(path), false, path);
+});
+
+test("/api/release hanya memuat nomor commit dan status maintenance", async () => {
+  const route = await readFile(new URL("../src/app/api/release/route.ts", import.meta.url), "utf8");
+  assert.match(route, /Response\.json\(\{ commit, maintenance \}/);
+  assert.doesNotMatch(route, /message|until|startedAt/);
+});
+
+test("verifikasi deploy: saat maintenance cek /login saja, selain itu / dan /login", async () => {
+  const workflow = await readFile(new URL("../.github/workflows/deploy.yml", import.meta.url), "utf8");
+  assert.match(workflow, /release\.commit !== expected/, "commit tetap wajib sama");
+  assert.match(workflow, /release\.maintenance === true \? \['\/login'\] : \['\/', '\/login'\]/);
+  assert.match(workflow, /if \(!page\.ok\) throw/);
+  assert.match(workflow, /application-release" content="\$\{expected\}"/);
+  assert.match(workflow, /process\.exit\(1\)/, "deploy yang gagal tetap merah");
 });
 
 test("pesan maintenance jelas dan tidak diganti pesan teknis", () => {
@@ -95,6 +110,7 @@ test("proxy saat maintenance aktif: API 503, halaman ke /maintenance, super admi
   assert.deepEqual(rewrites, ["/maintenance", "/maintenance"]);
   assert.equal((await call("/login")).status, 204);
   assert.equal((await call("/api/auth/login")).status, 204);
+  assert.equal((await call("/api/release")).status, 204, "verifikasi deploy tetap bisa membaca rilis");
   assert.equal((await call("/api/laporan/sessions", "admin-token")).status, 204, "super admin tetap bisa memakai situs");
   assert.equal((await call("/fitur", "admin-token")).status, 204);
 });

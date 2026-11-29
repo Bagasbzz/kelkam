@@ -138,7 +138,10 @@ jobs:
               if (!response.ok) throw new Error(`HTTP ${response.status}`);
               const release = await response.json();
               if (release.commit !== expected) throw new Error(`Serving a different release: ${release.commit}`);
-              for (const pathname of ['/', '/login']) {
+              // Saat maintenance, "/" sengaja 503 untuk pengunjung; /login tetap terbuka dan cukup untuk cek HTML rilis.
+              const pages = release.maintenance === true ? ['/login'] : ['/', '/login'];
+              if (release.maintenance === true) console.log('Maintenance mode is on: verifying HTML on /login only.');
+              for (const pathname of pages) {
                 const page = await fetch(`https://keluhkampus.my.id${pathname}?release-check=${expected}&attempt=${attempt}`, {
                   headers: { 'Cache-Control': 'no-cache' },
                   signal: AbortSignal.timeout(15000),

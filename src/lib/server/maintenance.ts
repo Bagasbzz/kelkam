@@ -39,9 +39,12 @@ export function maintenanceText(state: Pick<MaintenanceState, "message" | "until
   return ["keluhkampus sedang dalam pemeliharaan sebentar.", state.message, state.until ? `Perkiraan selesai: ${state.until}.` : "Silakan coba lagi beberapa saat lagi."].filter(Boolean).join(" ");
 }
 
-/** Path yang tetap terbuka untuk semua orang selama maintenance (agar super admin bisa login). */
+/**
+ * Path yang tetap terbuka untuk semua orang selama maintenance: login (agar super admin bisa masuk)
+ * dan `/api/release` (hanya nomor commit + status maintenance, dipakai verifikasi deploy GitHub Actions).
+ */
 export function isMaintenanceExemptPath(pathname: string) {
-  return pathname === "/maintenance" || pathname === "/login" || pathname.startsWith("/api/auth/");
+  return pathname === "/maintenance" || pathname === "/login" || pathname === "/api/release" || pathname.startsWith("/api/auth/");
 }
 
 async function db() {

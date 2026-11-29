@@ -7,7 +7,7 @@
 > Aturan dari pemilik: tahap rancangan **bukan izin implementasi**. Jangan ubah kode, database,
 > atau konfigurasi untuk fitur di bawah sampai pemilik meminta secara eksplisit.
 
-Terakhir diperbarui: 2026-11-28
+Terakhir diperbarui: 2026-11-29
 
 ---
 
@@ -1134,3 +1134,25 @@ sebagai pesan baru.
 
 **Sisa:** pemilik menjalankan SQL hotfix, deploy, lalu cek log MindAku (cache baca ≈ total konteks langkah
 sebelumnya, tulis cache kecil). Biaya cache belum dihitung di panel biaya rupiah (usulan nomor 6).
+
+**Status 2026-11-29:** SQL hotfix sudah dijalankan pemilik (5 kolom ada), env sudah ke MindAku, `/api/admin/ai-check`
+lulus, commit `4cca249` sudah di main dan aktif di produksi. Uji cache sungguhan (Laporan mode deep + SELECT
+`ai_usage` dengan `run_id IS NOT NULL`) menunggu maintenance dimatikan.
+
+## 27. Verifikasi deploy tetap lulus saat mode maintenance (2026-11-29, belum di-commit)
+
+**Masalah:** deploy `4cca249` berhasil (`/login` sudah menyajikan rilis baru), tetapi langkah "Verify Active
+Production Release" merah 12 kali dengan HTTP 503. Penyebabnya mode maintenance sedang aktif dan menutup
+`/api/release` serta `/` untuk pengunjung tanpa login. Pemilik ingin maintenance tetap aktif sampai siap.
+
+**Perubahan (branch `fix/deploy-verify-maintenance`):**
+- `src/lib/server/maintenance.ts`: `/api/release` masuk daftar path yang tetap terbuka saat maintenance
+  (cocok persis, `/api/release/x` tidak ikut).
+- `src/app/api/release/route.ts`: mengembalikan `{ commit, maintenance }`. Tidak ada pesan maintenance, jam selesai,
+  atau data lain. Status maintenance memang sudah terlihat publik lewat respons 503.
+- `.github/workflows/deploy.yml`: commit tetap wajib sama. Bila `maintenance === true`, HTML rilis dicek di
+  `/login` saja; bila tidak, tetap `/` dan `/login`. Deploy yang benar-benar gagal (commit beda, halaman error,
+  penanda rilis tidak ada) tetap merah setelah 12 percobaan.
+- Tes: `scripts/maintenance.test.ts` (path baru, proxy meloloskan `/api/release`, isi route, logika workflow) dan
+  `scripts/deployment.test.ts` disesuaikan (respons baru, daftar halaman). `tsc` bersih, eslint bersih pada file
+  yang diubah, 364/364 tes lulus.

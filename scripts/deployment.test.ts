@@ -72,15 +72,21 @@ test("nested startup preserves Apache prefix adapter and query string", async ()
   assert.equal(JSON.stringify(f.calls.routed), JSON.stringify({ pathname: "/presentasi", query: { check: "release" } }));
 });
 
-test("public release endpoint returns only compiled revision with no-store", async () => {
+test("public release endpoint returns only compiled revision and maintenance flag with no-store", async () => {
   const source = await readFile(new URL("../src/app/api/release/route.ts", import.meta.url), "utf8");
   const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } });
-  const exported = {} as { GET: () => Response; dynamic: string };
-  runInNewContext(compiled.outputText, { exports: exported, Response, process: { env: { APPLICATION_RELEASE: "a".repeat(40) } } });
-  const response = exported.GET();
-  assert.deepEqual(await response.json(), { commit: "a".repeat(40) });
-  assert.equal(exported.dynamic, "force-dynamic");
-  assert.match(response.headers.get("cache-control")!, /no-store/);
+  for (const enabled of [false, true]) {
+    const exported = {} as { GET: () => Promise<Response>; dynamic: string };
+    const maintenance = { loadMaintenance: async () => ({ enabled, message: "pesan rahasia", until: "22.00", startedAt: null }) };
+    runInNewContext(compiled.outputText, {
+      exports: exported, Response, process: { env: { APPLICATION_RELEASE: "a".repeat(40) } },
+      require: (id: string) => { assert.equal(id, "@/lib/server/maintenance"); return maintenance; },
+    });
+    const response = await exported.GET();
+    assert.deepEqual(await response.json(), { commit: "a".repeat(40), maintenance: enabled });
+    assert.equal(exported.dynamic, "force-dynamic");
+    assert.match(response.headers.get("cache-control")!, /no-store/);
+  }
 });
 
 test("raster WASM and font assets use selected release dependencies, not stale root assets", async () => {
@@ -120,7 +126,8 @@ test("deployment invalidates only response caches and verifies compiled release 
   assert.ok(workflow.indexOf(invalidation) > workflow.indexOf("tar -xzf deploy.tar.gz"));
   assert.ok(workflow.indexOf(invalidation) < workflow.indexOf("touch tmp/restart.txt"));
   assert.match(layout, /"application-release": process\.env\.APPLICATION_RELEASE/);
-  assert.match(workflow, /for \(const pathname of \['\/', '\/login'\]\)/);
+  assert.match(workflow, /const pages = release\.maintenance === true \? \['\/login'\] : \['\/', '\/login'\];/);
+  assert.match(workflow, /for \(const pathname of pages\)/);
   assert.match(workflow, /html\.includes\(marker\)/);
   assert.match(workflow, /<meta name="application-release" content="\$\{expected\}"/);
 });
