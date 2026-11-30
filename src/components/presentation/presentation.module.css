@@ -1045,7 +1045,7 @@
 .player {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 1000;
   background: #0f172a;
   color: #fff;
   display: flex;
@@ -1664,11 +1664,11 @@
     height: auto;
   }
 }
-/* Galeri template: pratinjau penuh setiap template sebelum dipakai. */
+/* Galeri template: pratinjau penuh setiap template sebelum dipakai. Di atas navbar situs (z-index 100). */
 .galleryBackdrop {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: 1000;
   background: #0f172a99;
   display: flex;
   align-items: center;
@@ -1807,13 +1807,15 @@
 .galleryStage {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 10px;
 }
+/* Ukuran slide mengikuti tinggi layar agar strip halaman tetap terlihat di layar laptop pendek. */
 .gallerySlide {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
+  width: min(100% - 100px, max(320px, (100dvh - 375px) * 16 / 9));
   aspect-ratio: 16/9;
-  max-height: calc(100dvh - 380px);
   border-radius: 10px;
   overflow: hidden;
   box-shadow: 0 2px 10px #0f172a26;
@@ -1858,6 +1860,11 @@
 .galleryStrip button {
   padding: 0;
   border-radius: 8px;
+}
+/* Span .mini bersifat inline; tanpa display:block aspect-ratio 16:9 tidak berlaku dan miniatur jadi gepeng. */
+.galleryStrip .mini {
+  display: block;
+  width: 100%;
 }
 .galleryStrip button[aria-current=true] .mini {
   border-color: var(--primary);
@@ -1927,7 +1934,7 @@
     display: none;
   }
   .gallerySlide {
-    max-height: none;
+    width: 100%;
   }
   .galleryFoot {
     flex-wrap: wrap;
