@@ -35,6 +35,8 @@ export const MAX_CHAT_MESSAGES = 60;
 export const MAX_CHAT_CONTENT = 4000;
 export const MAX_PRESENTATION_MATERIALS = 12;
 export const MAX_CHAT_SLIDES = 20;
+/** Gambar dari satu dokumen bahan (logo, diagram, flowchart, tangkapan layar). */
+export const MAX_MATERIAL_IMAGES = 12;
 export const PLAN_DENSITIES = ["ringkas", "seimbang", "padat"] as const;
 const short = (max: number) => z.string().trim().max(max);
 
@@ -53,8 +55,8 @@ const materialSchema = z.object({
   id: z.string().min(1).max(40),
   fileId: fileIdSchema,
   title: short(200).min(1), fileName: short(200).min(1), kind: short(40).min(1),
-  // Pictures embedded in the document (e.g. the campus logo on a report cover), stored as owned image files.
-  images: z.array(z.object({ fileId: fileIdSchema, title: short(200).min(1), logo: z.boolean().optional() }).strict()).max(6).optional(),
+  // Pictures embedded in the document (logo on the cover, diagrams, flowcharts, screenshots), stored as owned image files.
+  images: z.array(z.object({ fileId: fileIdSchema, title: short(200).min(1), logo: z.boolean().optional() }).strict()).max(MAX_MATERIAL_IMAGES).optional(),
 }).strict();
 export type PresentationMaterial = z.infer<typeof materialSchema>;
 
@@ -79,6 +81,9 @@ export const planInputSchema = z.object({
   slides: z.array(planSlideSchema).min(1).max(MAX_CHAT_SLIDES),
   images: z.array(planImageSchema).max(8).optional(),
   omitted: short(800).optional(),
+  // fileId gambar dari dokumen/laporan yang disetujui pengguna untuk masuk slide; [] bila pengguna menolak.
+  // Maksimum 10: deck memuat paling banyak 12 aset gambar termasuk logo dan gambar sampul.
+  figures: z.array(fileIdSchema).max(10).optional(),
 }).strict();
 // The server records which slide and image job an approved suggestion became; the model never writes these.
 const storedPlanImageSchema = planImageSchema.extend({
@@ -88,6 +93,9 @@ const storedPlanImageSchema = planImageSchema.extend({
 export const planSchema = planInputSchema.extend({
   images: z.array(storedPlanImageSchema).max(8).optional(),
   updatedAt: z.string().datetime(),
+  // Run yang menulis rencana ini. Desain rencana hanya diterapkan oleh run yang sama (atau proyek baru),
+  // agar template yang diganti pengguna setelah deck jadi tidak dikembalikan oleh revisi chat berikutnya.
+  runId: z.string().min(1).max(100).optional(),
 }).strict();
 export type PresentationPlan = z.infer<typeof planSchema>;
 export type PresentationPlanInput = z.infer<typeof planInputSchema>;

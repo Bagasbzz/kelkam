@@ -12,6 +12,9 @@ import * as presets from "../src/lib/presentation/presets";
 import * as design from "../src/lib/presentation/design";
 import * as fonts from "../src/lib/presentation/fonts";
 import * as motion from "../src/lib/presentation/motion";
+import * as assets from "../src/lib/presentation/assets";
+import * as documentFigures from "../src/lib/presentation/document-figures";
+import * as sampleDeck from "../src/lib/presentation/sample-deck";
 
 /** Transisi slide yang dipasang player untuk nilai motion lama di fixture (fade/reveal = Halus, push = Dinamis). */
 const playerTransition = (deck: model.PresentationDeck, index: number) =>
@@ -116,7 +119,7 @@ async function loadComponent(file: string, react: unknown, overrides: Props = {}
   });
   assert.equal(compiled.diagnostics?.length ?? 0, 0, (compiled.diagnostics || []).map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")).join("\n"));
   const jsx = (type: unknown, props: Props, key?: unknown) => ({ type, props, key });
-  const icons = Object.fromEntries(["ArrowLeft", "ArrowRight", "Maximize2", "X", "ArrowDown", "ArrowUp", "Check", "Copy", "Download", "ImagePlus", "Loader2", "Play", "Plus", "Save", "Sparkles", "Trash2"].map((name) => [name, `${name.toLowerCase()}-icon`]));
+  const icons = Object.fromEntries(["ArrowLeft", "ArrowRight", "Maximize2", "X", "ArrowDown", "ArrowUp", "Check", "Copy", "Download", "FileImage", "ImagePlus", "Loader2", "MessagesSquare", "Palette", "PencilLine", "Play", "Plus", "Presentation", "Save", "Sparkles", "Trash2"].map((name) => [name, `${name.toLowerCase()}-icon`]));
   const mocks: Props = {
     react,
     "react/jsx-runtime": realJsx ? jsxRuntime : { jsx, jsxs: jsx, Fragment: "fragment" },
@@ -127,6 +130,10 @@ async function loadComponent(file: string, react: unknown, overrides: Props = {}
     "@/lib/presentation/presets": presets,
     "@/lib/presentation/design": design,
     "@/lib/presentation/fonts": fonts,
+    "@/lib/presentation/assets": assets,
+    "@/lib/presentation/document-figures": documentFigures,
+    "@/lib/presentation/sample-deck": sampleDeck,
+    "./TemplateGallery": { default: () => null },
     "./fonts.css": {},
     "./presentation.module.css": { default: new Proxy({}, { get: (_, name) => String(name) }) },
     "@/components/ui/GuidedTour": { default: () => null },
@@ -492,13 +499,14 @@ test("workspace defaults to simple text editing, wires canvas/player, and keeps 
   const Chat = () => null;
   const PlanPanel = () => null;
   const deck = deckFixture();
-  const project = { id: "offline-project", revision: 1, deck, history: [] };
+  // A project that already received an AI deck (revision 2 with history); a fresh one shows the empty state instead.
+  const project = { id: "offline-project", revision: 2, deck, history: [{ revision: 1, title: "Presentasi baru", createdAt: "2026-11-06T00:00:00Z" }] };
   const requests: string[] = [];
   const workspaceModule = await loadComponent("PresentationWorkspace.tsx", hooks.react, {
     "@/components/AuthProvider": { useAuth: () => ({ user: { id: "offline-owner" }, loading: false }), authenticatedFetch: async (url: string) => {
       requests.push(url);
       assert.ok(["/api/presentasi", "/api/presentasi/offline-project"].includes(url), `Unexpected workspace request ${url}`);
-      return Response.json(url === "/api/presentasi" ? { success: true, projects: [{ id: project.id, title: deck.title, revision: 1, updatedAt: "2026-11-06T00:00:00Z" }] } : { success: true, project });
+      return Response.json(url === "/api/presentasi" ? { success: true, projects: [{ id: project.id, title: deck.title, revision: 2, updatedAt: "2026-11-06T00:00:00Z" }] } : { success: true, project });
     } },
     "@/lib/client/agent-run": { fetchActiveRun: async () => null, isRunLive: () => false },
     "@/lib/errors": { getErrorMessage: (error: Error) => error.message },
@@ -563,6 +571,39 @@ test("workspace defaults to simple text editing, wires canvas/player, and keeps 
   assert.ok(noMotionDeck.slides.every((slide) => model.slideAnimation(noMotionDeck, slide) === "none"));
   assert.deepEqual(noMotionDeck.slides.map((slide) => slide.visual?.background), editedDeck.slides.map((slide) => slide.visual?.background));
   assert.deepEqual(requests, ["/api/presentasi", "/api/presentasi/offline-project"], "Editing and presentation are local, with no generation requests");
+});
+
+test("a fresh project shows no demo slides: empty editor, no download or slideshow until the AI deck exists", async (t) => {
+  const hooks = hooksFixture({ click() {} });
+  t.after(hooks.cleanup);
+  const Canvas = () => null;
+  const deck = deckFixture();
+  const project = { id: "fresh-project", revision: 1, deck, history: [] };
+  const workspaceModule = await loadComponent("PresentationWorkspace.tsx", hooks.react, {
+    "@/components/AuthProvider": { useAuth: () => ({ user: { id: "offline-owner" }, loading: false }), authenticatedFetch: async (url: string) => Response.json(url === "/api/presentasi" ? { success: true, projects: [{ id: project.id, title: deck.title, revision: 1, updatedAt: "2026-11-06T00:00:00Z" }] } : { success: true, project }) },
+    "@/lib/client/agent-run": { fetchActiveRun: async () => null, isRunLive: () => false },
+    "@/lib/errors": { getErrorMessage: (error: Error) => error.message },
+    "./PresentationChat": { default: () => null },
+    "./PresentationPlanPanel": { default: () => null },
+    "./SlideCanvas": { default: Canvas, TARGET_LABELS: {} },
+    "./SlidePlayer": { default: () => null },
+    "./VisualControls": { default: () => null },
+  }, { URLSearchParams, window: { addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { search: "", pathname: "/presentasi" }, history: { replaceState() {} } } });
+  const library = hooks.render(workspaceModule.default);
+  hooks.render(library.type as Component, library.props);
+  await flush();
+  const tree = hooks.render(library.type as Component, library.props);
+  await invoke(button(tree, deck.title), "onClick");
+  const editor = hooks.render(library.type as Component, library.props);
+  const render = () => hooks.render(editor.type as Component, editor.props);
+  let view = render(); await flush(); view = render();
+  assert.equal(button(view, "Unduh PPTX").props.disabled, true);
+  assert.equal(button(view, "Tayangkan").props.disabled, true);
+  assert.equal(button(view, "Template").props.disabled, true);
+  invoke(button(view, "Edit slide"), "onClick");
+  view = render();
+  assert.equal(elements(view).some((element) => element.type === Canvas), false, "demo slides are never shown");
+  assert.match(content(view), /Belum ada slide/);
 });
 
 test("signed-out presentation uses the same plain heading and requires login without AI calls", async (t) => {

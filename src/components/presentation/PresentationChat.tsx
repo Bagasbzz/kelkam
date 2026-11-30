@@ -10,14 +10,42 @@ import SimpleMarkdown from "@/components/ui/SimpleMarkdown";
 import type { AgentEvent, AgentRunPublic } from "@/lib/client/agent-run";
 import { attachmentError, MAX_CHAT_ATTACHMENTS } from "@/lib/client/report-attachments";
 import { getErrorMessage } from "@/lib/errors";
+import { imageHref } from "@/lib/presentation/assets";
+import { figureCaption, figureDisplayCaption, type DocumentFigure } from "@/lib/presentation/document-figures";
 import { TEMPLATE_LABELS, TemplatePicker } from "./PresentationPlanPanel";
 
 export interface ChatMessage { id: string; role: "user" | "assistant"; content: string; at: string; runId?: string; options?: string[] }
 
 const ACCEPT = ".pdf,.docx,.pptx,.xlsx,.zip,.txt,.md,.csv,.json,.png,.jpg,.jpeg,.webp";
 
+/** Jawaban bergambar saat AI menanyakan gambar dari dokumen: pengguna melihat dan mencentang gambar yang dimasukkan. */
+function FigureChoice({ figures, disabled, onSend }: { figures: DocumentFigure[]; disabled: boolean; onSend: (message: string) => void }) {
+  const [picked, setPicked] = useState<string[]>([]);
+  const toggle = (fileId: string) => setPicked((items) => items.includes(fileId) ? items.filter((item) => item !== fileId) : [...items, fileId]);
+  const chosen = figures.filter((figure) => picked.includes(figure.fileId));
+  return <div className="pl-10">
+    <p className="mb-2 text-sm text-slate-600">Klik gambar yang ingin dimasukkan ke slide:</p>
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+      {figures.map((figure) => {
+        const on = picked.includes(figure.fileId);
+        return <button key={figure.fileId} type="button" disabled={disabled} aria-pressed={on} onClick={() => toggle(figure.fileId)} className={`flex flex-col gap-1 rounded-xl border bg-white p-1.5 text-left text-xs disabled:opacity-50 ${on ? "border-indigo-600 ring-2 ring-indigo-200" : "border-slate-200 hover:border-indigo-300"}`}>
+          <span className="block aspect-[4/3] w-full rounded-lg bg-slate-50 bg-contain bg-center bg-no-repeat" style={{ backgroundImage: `url("${imageHref(figure.fileId)}")` }} aria-hidden="true" />
+          <span className="line-clamp-2 text-slate-700">{on ? "✓ " : ""}{figureDisplayCaption(figure.title)}</span>
+        </button>;
+      })}
+    </div>
+    <div className="mt-2 flex flex-wrap gap-2">
+      <button type="button" disabled={disabled || !chosen.length} onClick={() => onSend(`Masukkan gambar berikut ke slide: ${chosen.map((figure) => figureCaption(figure.title)).join("; ")}`.slice(0, 4000))} className="rounded-full bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">Masukkan {chosen.length || ""} gambar terpilih</button>
+      <button type="button" disabled={disabled} onClick={() => onSend("Masukkan semua gambar dari dokumen ke slide yang membahasnya.")} className="rounded-full border border-indigo-200 bg-white px-4 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50">Masukkan semua</button>
+      <button type="button" disabled={disabled} onClick={() => onSend("Tanpa gambar dari dokumen.")} className="rounded-full border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Tanpa gambar dokumen</button>
+    </div>
+  </div>;
+}
+
 interface Props {
   root: string;
+  /** Gambar dari dokumen/laporan pengguna; ditampilkan sebagai pilihan bergambar saat AI menanyakannya. */
+  figures?: DocumentFigure[];
   messages: ChatMessage[];
   /** Judul laporan bila presentasi dibuat dari Laporan. */
   sourceTitle?: string;
@@ -37,7 +65,7 @@ interface Props {
 }
 
 /** Percakapan dengan AI presentasi. Tampilan mengikuti Asisten Laporan agar terasa satu produk. */
-export default function PresentationChat({ root, messages, sourceTitle, question, run, events, startedAt, lastBeatAt, working, blockedReason, onSend, onCancel, onProject, onError }: Props) {
+export default function PresentationChat({ root, figures = [], messages, sourceTitle, question, run, events, startedAt, lastBeatAt, working, blockedReason, onSend, onCancel, onProject, onError }: Props) {
   const [input, setInput] = useState("");
   const [pending, setPending] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -51,6 +79,8 @@ export default function PresentationChat({ root, messages, sourceTitle, question
   const options = !working && last?.role === "assistant" ? (last.options?.length ? last.options : question?.options) : undefined;
   const templateOptions = options?.filter((option) => TEMPLATE_LABELS.has(option.toLowerCase())) ?? [];
   const otherOptions = options?.filter((option) => !TEMPLATE_LABELS.has(option.toLowerCase())) ?? [];
+  // AI menanyakan gambar dari dokumen: tampilkan gambarnya agar pengguna bisa memilih dengan melihat.
+  const asksFigures = !working && !!figures.length && last?.role === "assistant" && !!(options?.length || question) && /gambar|diagram|flowchart/i.test(last.content);
   const starters = sourceTitle
     ? ["Buat presentasi sidang 15 menit dari laporan ini", "Buat presentasi seminar hasil dengan teks ringkas", "Pilihkan bagian laporan yang paling penting untuk dipresentasikan"]
     : ["Saya ingin membuat presentasi tugas kuliah", "Bantu buat presentasi dari dokumen yang saya lampirkan", "Buat presentasi singkat 10 menit"];
@@ -116,6 +146,7 @@ export default function PresentationChat({ root, messages, sourceTitle, question
           </div>
         ))}
         {templateOptions.length > 0 && <div className="pl-10"><TemplatePicker compact only={templateOptions} disabled={blocked} onPick={(label) => void send(`Tampilan: ${label}`)} /></div>}
+        {asksFigures && <FigureChoice figures={figures} disabled={blocked} onSend={(text) => void send(text)} />}
         {otherOptions.length > 0 && <div className="flex flex-wrap gap-2 pl-10">{otherOptions.map((option) => <button key={option} type="button" disabled={blocked} onClick={() => void send(option)} className="rounded-full border border-indigo-200 bg-white px-4 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50">{option}</button>)}</div>}
         {working && <AgentRunProgress run={run} events={events} startedAt={startedAt} lastBeatAt={lastBeatAt} onCancel={onCancel} />}
         {uploading && <div role="status" className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" /> Membaca lampiran...</div>}

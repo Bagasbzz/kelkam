@@ -1,22 +1,24 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Check, FileText, ImagePlus, Loader2, Trash2 } from "lucide-react";
+import { Check, FileText, ImagePlus, Loader2, Palette, Sparkles, Trash2 } from "lucide-react";
 import { authenticatedFetch } from "@/components/AuthProvider";
 import { getErrorMessage } from "@/lib/errors";
 import { renderSlideSvg } from "@/lib/presentation/layout";
 import { layoutDesignedSlide, sceneFor, STYLE_EXAMPLES } from "@/lib/presentation/design";
+import { imageHref } from "@/lib/presentation/assets";
+import { figureDisplayCaption, type DocumentFigure } from "@/lib/presentation/document-figures";
 import type { DeckDesign, PresentationDeck, PresentationSlide } from "@/lib/presentation/model";
 import styles from "./presentation.module.css";
 
-export interface ChatMaterial { id: string; fileId: string; title: string; fileName: string; kind: string }
+export interface ChatMaterial { id: string; fileId: string; title: string; fileName: string; kind: string; images?: { fileId: string; title: string; logo?: boolean }[] }
 export interface PlanImage { slide: number; prompt: string; role: "hero" | "background" | "cutout"; slideId?: string; jobId?: string }
 export interface ChatPlan {
   goal: string; audience: string; minutes: number; density: "ringkas" | "seimbang" | "padat"; templateId?: string; design?: Partial<DeckDesign>;
   slides: { role: string; title: string; point: string; material?: string; visual?: string }[];
-  images?: PlanImage[]; omitted?: string;
+  images?: PlanImage[]; omitted?: string; figures?: string[];
 }
-export interface ChatSource { kind: "report"; sessionId: string; title: string; draftChars: number }
+export interface ChatSource { kind: "report"; sessionId: string; title: string; draftChars: number; figures?: { fileId: string; title: string }[] }
 export interface ArtPlacement { slideId: string; fileId: string; role: PlanImage["role"]; alt: string }
 export interface ArtJob { id: string; status: "queued" | "running" | "done" | "failed"; title: string; fileId: string | null; error: string | null }
 
@@ -142,16 +144,39 @@ interface PanelProps {
   source?: ChatSource | null;
   working: boolean;
   canPickTemplate: boolean;
+  canChangeTemplate: boolean;
   canStartImages: boolean;
+  /** Template yang dipilih pengguna di chat sebelum deck pertama ("Tampilan: ..."). */
+  chosenTemplate?: string;
+  /** Template deck saat ini. */
+  currentTemplate?: string;
+  figures: DocumentFigure[];
   onOpenSlide: (index: number) => void;
-  onPickTemplate: (label: string) => void;
+  onOpenGallery: (initial?: string) => void;
   onApplyArt: (items: ArtPlacement[]) => void;
   onProject: () => Promise<void>;
   onError: (message: string) => void;
 }
 
-export default function PresentationPlanPanel({ root, revision, deck, shownDeck, showingProposal, fresh, plan, materials, source, working, canPickTemplate, canStartImages, onOpenSlide, onPickTemplate, onApplyArt, onProject, onError }: PanelProps) {
+/** Gambar dari dokumen/laporan pengguna beserta slide yang memakainya. */
+function DocumentFigures({ figures, deck }: { figures: DocumentFigure[]; deck: PresentationDeck }) {
+  return <section>
+    <div className={styles.panelRow}><h3>Gambar dari bahan</h3><span>{figures.length} gambar</span></div>
+    <p className={styles.help}>Diagram, flowchart, dan gambar dari laporan atau dokumen Anda. AI menanyakan dulu gambar mana yang dimasukkan, dan gambar selalu tampil utuh. Anda juga bisa memasangnya sendiri di Edit slide, tombol Gambar dari bahan.</p>
+    <div className={styles.figureGrid}>{figures.map((figure) => {
+      const used = deck.slides.findIndex((slide) => slide.art?.fileId === figure.fileId);
+      return <figure key={figure.fileId}>
+        <span className={styles.figureThumb} style={{ backgroundImage: `url("${imageHref(figure.fileId)}")` }} aria-hidden="true" />
+        <figcaption>{figureDisplayCaption(figure.title)}</figcaption>
+        <small>{used >= 0 ? <><Check size={12} /> Slide {used + 1}</> : "Belum dipakai"}</small>
+      </figure>;
+    })}</div>
+  </section>;
+}
+
+export default function PresentationPlanPanel({ root, revision, deck, shownDeck, showingProposal, fresh, plan, materials, source, working, canPickTemplate, canChangeTemplate, canStartImages, chosenTemplate, currentTemplate, figures, onOpenSlide, onOpenGallery, onApplyArt, onProject, onError }: PanelProps) {
   const [removing, setRemoving] = useState("");
+  const [aiChooses, setAiChooses] = useState(false);
   const swatches = plan?.design ? [plan.design.primary, plan.design.accent, plan.design.background].filter((value): value is string => !!value && /^[0-9A-Fa-f]{6}$/.test(value)) : [];
 
   async function remove(materialId: string) {
@@ -167,12 +192,20 @@ export default function PresentationPlanPanel({ root, revision, deck, shownDeck,
 
   return <div className={styles.planPanel}>
     {fresh && !showingProposal ? <section>
-      <h3>Pilih contoh tampilan</h3>
-      <p className={styles.help}>Opsional. Pilih tampilan yang Anda suka, AI akan memakainya saat menyusun slide. Jika dilewati, AI memilihkan yang sesuai topik.</p>
-      <TemplatePicker onPick={onPickTemplate} disabled={!canPickTemplate} />
+      <h3>Pilih tampilan</h3>
+      {aiChooses && !chosenTemplate ? <>
+        <p className={styles.help}>AI akan memilih template yang sesuai topik dan audiens. Ceritakan presentasi Anda di chat. Template tetap bisa diganti setelah slide jadi.</p>
+        <button type="button" className={styles.secondaryAction} onClick={() => setAiChooses(false)}><Palette size={15} /> Pilih template sendiri</button>
+      </> : <>
+        <p className={styles.help}>Klik template untuk melihat semua halamannya, lalu pakai yang Anda suka. Bisa juga dilewati: AI memilihkan yang sesuai topik. Template tetap bisa diganti setelah slide jadi.</p>
+        {chosenTemplate && <p className={styles.chosenTemplate}><Check size={15} /> Template pilihan Anda: <b>{chosenTemplate}</b></p>}
+        <TemplatePicker onPick={(label) => onOpenGallery(label)} />
+        {!chosenTemplate && <button type="button" className={styles.secondaryAction} disabled={!canPickTemplate} onClick={() => setAiChooses(true)}><Sparkles size={15} /> Biarkan AI memilih</button>}
+      </>}
     </section> : <section>
-      <div className={styles.panelRow}><h3>{showingProposal ? "Hasil AI (belum dipakai)" : "Slide Anda"}</h3><span>{shownDeck.slides.length} slide</span></div>
+      <div className={styles.panelRow}><h3>{showingProposal ? "Hasil AI (belum dipakai)" : "Slide Anda"}</h3><span>{shownDeck.slides.length} slide{currentTemplate ? ` · ${currentTemplate}` : ""}</span></div>
       <p className={styles.help}>{showingProposal ? "Tinjau setiap slide. Pilih Gunakan hasil ini di atas untuk mulai mengedit." : "Klik slide untuk mengedit teks, gambar, dan posisi objek."}</p>
+      {!showingProposal && <button type="button" className={styles.secondaryAction} disabled={!canChangeTemplate} onClick={() => onOpenGallery()}><Palette size={15} /> Ganti template</button>}
       <div className={styles.thumbGrid}>{shownDeck.slides.map((item, index) => <SlideThumb key={item.id} deck={shownDeck} index={index} onOpen={() => onOpenSlide(index)} />)}</div>
     </section>}
 
@@ -187,6 +220,8 @@ export default function PresentationPlanPanel({ root, revision, deck, shownDeck,
       {plan.omitted && <p className={styles.help}>Tidak dimasukkan: {plan.omitted}</p>}
       {!!plan.images?.length && <PlannedImages root={root} revision={revision} images={plan.images} deck={deck} canStart={canStartImages} onApply={onApplyArt} onProject={onProject} onError={onError} />}
     </section>}
+
+    {figures.length > 0 && <DocumentFigures figures={figures} deck={shownDeck} />}
 
     {(source || materials.length > 0) && <section>
       <h3>Bahan yang dibaca AI</h3>

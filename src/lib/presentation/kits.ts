@@ -877,7 +877,9 @@ export function layoutKitSlide(slide: PresentationSlide, design: DeckDesign, ind
     }
     case "figure": {
       const top = heading();
-      const card = { x: area.x, y: top, w: area.w * 0.64, h: area.y + area.h - top - 0.5 };
+      // Tanpa penjelasan di samping, diagram memakai lebar penuh (tetap utuh, tidak dipotong).
+      const side = slide.body.length > 1;
+      const card = side ? { x: area.x, y: top, w: area.w * 0.64, h: area.y + area.h - top - 0.5 } : { x: area.x + area.w * 0.08, y: top, w: area.w * 0.84, h: area.y + area.h - top - 0.5 };
       const inner = { x: card.x + 0.15, y: card.y + 0.15, w: card.w - 0.3, h: card.h - 0.3 };
       c.tag("art", () => {
         c.shape("roundRect", card.x, card.y, card.w, card.h, "FFFFFF", { lineColor: mix(t.text, "FFFFFF", 0.75), lineWidth: 0.75 });

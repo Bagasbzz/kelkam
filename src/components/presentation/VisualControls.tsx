@@ -34,6 +34,7 @@ export default function VisualControls({ root, revision, deck, slide, disabled, 
   const visual = slide.visual ?? { motif: "none" as const, background: "solid" as const };
   const active = jobs.some((job) => job.status === "queued" || job.status === "running");
   const lockedDeck = deck.slides.some((item) => item.locked);
+  const designed = !!deck.design;
   const style = deck.artDirection?.style ?? (deck.theme === "playful" ? "zine" : deck.theme === "product" ? "kinetic" : "geometric");
 
   useEffect(() => {
@@ -61,14 +62,17 @@ export default function VisualControls({ root, revision, deck, slide, disabled, 
   }
 
   return <div className={`${styles.panel} ${styles.visualPanel}`}>
-    <h3>Desain dan elemen</h3>
-    <p className={styles.help}>Atur gaya visual, ilustrasi, dan latar belakang slide.</p>
+    <h3>{designed ? "Animasi dan gambar slide ini" : "Desain dan elemen"}</h3>
+    <p className={styles.help}>{designed ? "Bentuk, latar, dan dekorasi mengikuti template. Ganti template dari tombol Template di atas." : "Atur gaya visual, ilustrasi, dan latar belakang slide."}</p>
     <fieldset disabled={disabled}>
-      <label>Gaya visual presentasi<select disabled={lockedDeck} value={style} onChange={(e) => onDeckChange({ ...deck, artDirection: { style: e.target.value as keyof typeof STYLES, concept: deck.artDirection?.concept || "" } })}>{Object.entries(STYLES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
-      <label>Konsep visual<textarea rows={3} maxLength={400} disabled={lockedDeck} value={deck.artDirection?.concept || ""} onChange={(e) => onDeckChange({ ...deck, artDirection: { style, concept: e.target.value } })} placeholder="Contoh: kampanye kampus sebagai zine, megafon dan halftone untuk gagasan mahasiswa" /></label>
-      {lockedDeck && <small>Buka kunci slide sebelum mengubah desain seluruh presentasi.</small>}
-      <label>Elemen ilustratif<select value={visual.motif} onChange={(e) => onSlideChange({ visual: { ...visual, motif: e.target.value as keyof typeof MOTIFS } })}>{Object.entries(MOTIFS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
-      <label>Latar belakang<select value={visual.background} onChange={(e) => onSlideChange({ visual: { ...visual, background: e.target.value as keyof typeof BACKGROUNDS } })}>{Object.entries(BACKGROUNDS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+      {/* Template (kit) tidak membaca gaya visual, konsep, motif, maupun latar per slide; kontrol itu hanya untuk deck lama. */}
+      {!designed && <>
+        <label>Gaya visual presentasi<select disabled={lockedDeck} value={style} onChange={(e) => onDeckChange({ ...deck, artDirection: { style: e.target.value as keyof typeof STYLES, concept: deck.artDirection?.concept || "" } })}>{Object.entries(STYLES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+        <label>Konsep visual<textarea rows={3} maxLength={400} disabled={lockedDeck} value={deck.artDirection?.concept || ""} onChange={(e) => onDeckChange({ ...deck, artDirection: { style, concept: e.target.value } })} placeholder="Contoh: kampanye kampus sebagai zine, megafon dan halftone untuk gagasan mahasiswa" /></label>
+        {lockedDeck && <small>Buka kunci slide sebelum mengubah desain seluruh presentasi.</small>}
+        <label>Elemen ilustratif<select value={visual.motif} onChange={(e) => onSlideChange({ visual: { ...visual, motif: e.target.value as keyof typeof MOTIFS } })}>{Object.entries(MOTIFS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+        <label>Latar belakang<select value={visual.background} onChange={(e) => onSlideChange({ visual: { ...visual, background: e.target.value as keyof typeof BACKGROUNDS } })}>{Object.entries(BACKGROUNDS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+      </>}
       <label>Animasi slide ini<select value={visual.motion ?? ""} onChange={(e) => { const v = e.target.value; onSlideChange({ visual: v ? { ...visual, motion: v as "none" | "halus" | "dinamis" | "ceria" | "ketik" } : { motif: visual.motif, background: visual.background } }); }}><option value="">Ikuti deck</option><option value="none">Tanpa animasi</option><option value="halus">Halus</option><option value="dinamis">Dinamis</option><option value="ceria">Ceria</option><option value="ketik">Ketik</option></select></label>
       <small>&quot;Ikuti deck&quot; memakai preset animasi deck (tab Tampilan). PNG/PDF tidak memutar animasi; periksa hasil PPTX lewat Slide Show di PowerPoint. Mode web hanya simulasi.</small>
       <hr />

@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
-import { createStarterDeck, slideSchema, type PresentationDeck, type PresentationSlide, type PresentationTheme } from "@/lib/presentation/model";
+import { deckSchema, slideSchema, type PresentationDeck, type PresentationSlide, type PresentationTheme } from "@/lib/presentation/model";
 import { assertRevision, enforceAiDeck, generateSchema, reviseSchema, chatTurnSchema, nextEnvelope, PresentationError, projectPayload, readEnvelope, planInputSchema, MAX_CHAT_CONTENT, MAX_CHAT_MESSAGES, MAX_CHAT_SLIDES, MAX_PRESENTATION_MATERIALS, type PresentationChatMessage, type PresentationEnvelope, type PresentationPlanInput, type RunOperation } from "./state";
 import { validatePresentationArt } from "./art";
 import { STYLE_EXAMPLES } from "@/lib/presentation/design";
@@ -11,6 +11,7 @@ import { saveUpload } from "@/lib/storage/upload";
 import { svgToPngServer } from "@/lib/server/laporan/svg-raster";
 import { stripDashes } from "@/lib/ai/client";
 import { extractMaterialImages, LOGO_MARKER } from "./material-images";
+import { documentFigures, keepFiguresWhole, placeApprovedFigures } from "./figures";
 
 type Transaction = Prisma.TransactionClient;
 
@@ -54,9 +55,25 @@ export async function listPresentations(ownerId: string) {
     .map((state) => ({ id: state.deck.id, title: state.deck.title, revision: state.revision, updatedAt: state.updatedAt }));
 }
 
+/** Template awal proyek baru sebelum AI atau pengguna memilih; tampilan baru (kit), bukan renderer lama. */
+const BLANK_TEMPLATE_ID = "seminar-minimal";
+
+/**
+ * Deck kosong untuk proyek baru: satu sampul berjudul proyek. Editor menampilkan keadaan "belum ada slide"
+ * sampai AI menghasilkan deck pertama, jadi slide demo lama tidak pernah terlihat atau ikut diunduh.
+ */
+export function blankDeck(title: string, theme: PresentationTheme = "editorial"): PresentationDeck {
+  const template = STYLE_EXAMPLES.find((style) => style.id === BLANK_TEMPLATE_ID) ?? STYLE_EXAMPLES[0];
+  return deckSchema.parse({
+    id: randomUUID(), title: title.trim().slice(0, 120) || "Presentasi baru", theme,
+    design: { ...template.design, seed: Math.floor(Math.random() * 1_000_000) },
+    slides: [{ id: randomUUID(), title: title.trim().slice(0, 120) || "Presentasi baru", eyebrow: "", body: [], notes: "", source: "", layout: "cover", locked: false }],
+  });
+}
+
 export async function createPresentation(ownerId: string, theme: PresentationTheme) {
-  // Content comes from the chat; the starter slides only keep the deck valid until the first AI result.
-  const deck = { ...createStarterDeck(theme), title: "Presentasi baru" };
+  // Content comes from the chat; the blank cover only keeps the deck valid until the first AI result.
+  const deck = blankDeck("Presentasi baru", theme);
   const state: PresentationEnvelope = { kind: "presentation", schemaVersion: 1, revision: 1, updatedAt: new Date().toISOString(), deck, history: [] };
   await prisma.project.create({ data: { projectId: deck.id, ownerId, metadata: state as unknown as Prisma.InputJsonValue } });
   return projectPayload(state);
@@ -176,13 +193,22 @@ export async function savePresentationPlan(ownerId: string, projectId: string, r
     if (!claimToken || run.lockToken !== claimToken) throw new PresentationError(409, "Klaim worker sudah berubah. Rencana worker lama ditolak.");
     if (run.status !== "running" || run.control) throw new PresentationError(409, "Run telah dijeda atau dihentikan.");
     const parsed = planInputSchema.parse(input);
+    // Gambar dari dokumen/laporan hanya masuk slide bila pengguna setuju; AI wajib menanyakannya dulu.
+    const figures = documentFigures(state);
+    // Jawaban pengguna dari giliran sebelumnya tetap berlaku bila rencana ditulis ulang tanpa figures.
+    const approved = parsed.figures ?? state.plan?.figures?.filter((fileId) => figures.some((figure) => figure.fileId === fileId));
+    if (figures.length && approved === undefined) {
+      return { error: `Ada ${figures.length} gambar dari dokumen/laporan pengguna (lihat "Gambar dari dokumen" di status). Tanyakan dulu lewat askUser apakah ingin dimasukkan ke slide (sebut judul gambarnya), lalu panggil setPlan lagi dengan figures berisi fileId yang disetujui, atau figures: [] bila pengguna tidak mau.` };
+    }
+    const unknown = (parsed.figures ?? []).filter((fileId) => !figures.some((figure) => figure.fileId === fileId));
+    if (unknown.length) return { error: `figures hanya boleh berisi fileId dari "Gambar dari dokumen". Tidak dikenal: ${unknown.slice(0, 5).join(", ")}.` };
     // A re-plan keeps the link to images the user already approved for the same suggestion.
     const images = parsed.images?.map((image) => {
       const known = state.plan?.images?.find((item) => item.slide === image.slide && item.prompt === image.prompt && item.role === image.role);
       return known?.jobId ? { ...image, slideId: known.slideId, jobId: known.jobId } : image;
     });
-    await writeProject(tx, ownerId, { ...state, plan: { ...parsed, ...(images ? { images } : {}), updatedAt: nowIso() } });
-    return { success: true, slides: parsed.slides.length, density: parsed.density };
+    await writeProject(tx, ownerId, { ...state, plan: { ...parsed, ...(images ? { images } : {}), ...(approved ? { figures: approved } : {}), updatedAt: nowIso(), runId } });
+    return { success: true, slides: parsed.slides.length, density: parsed.density, ...(approved?.length ? { gambarDokumen: `${approved.length} gambar dokumen disetujui; pasang tiap gambar di slide yang membahasnya (layout figure, art.role cutout).` } : {}) };
   });
 }
 
@@ -289,15 +315,15 @@ async function buildReportSource(ownerId: string, sessionId: string) {
   const owned = candidates.length ? await prisma.fileUpload.findMany({ where: { ownerId, id: { in: candidates.map((item) => item.fileId) } }, select: { id: true } }) : [];
   const ownedIds = new Set(owned.map((item) => item.id));
   const diagrams = await rasterizeReportDiagrams(ownerId, plan as Record<string, unknown>);
-  // Logo and pictures embedded in the documents the user uploaded to Laporan (e.g. the cover page).
+  // Logo, diagrams, flowcharts and screenshots embedded in the documents (or code ZIP) the user uploaded to Laporan.
   const documents = (Array.isArray(report.materials) ? report.materials : []).flatMap((item) => {
     const material = item as { fileId?: unknown; fileName?: unknown };
-    return typeof material.fileId === "string" && typeof material.fileName === "string" && /\.(docx|pptx|pdf)$/i.test(material.fileName) ? [{ fileId: material.fileId, fileName: material.fileName }] : [];
-  }).slice(0, 2);
+    return typeof material.fileId === "string" && typeof material.fileName === "string" && /\.(docx|pptx|pdf|zip)$/i.test(material.fileName) ? [{ fileId: material.fileId, fileName: material.fileName }] : [];
+  }).slice(0, 3);
   const embedded: { fileId: string; title: string }[] = [];
   for (const document of documents) {
     const images = await extractMaterialImages(ownerId, document.fileId, document.fileName).catch(() => []);
-    embedded.push(...images.slice(0, 3).map((image) => ({ fileId: image.fileId, title: image.title.slice(0, 200) })));
+    embedded.push(...images.slice(0, 8).map((image) => ({ fileId: image.fileId, title: image.title.slice(0, 200) })));
   }
   return { kind: "report" as const, sessionId: report.id, linkedAt: nowIso(), title: (report.title ?? "Laporan").slice(0, 200), draftChars: report.draft.length, figures: [...embedded.filter((item) => item.title.includes(LOGO_MARKER)), ...candidates.filter((item) => ownedIds.has(item.fileId)), ...diagrams, ...embedded.filter((item) => !item.title.includes(LOGO_MARKER))].slice(0, 20) };
 }
@@ -317,8 +343,7 @@ export async function linkReportSession(ownerId: string, projectId: string, sess
 /** One step for the "Buat presentasi" button in Laporan: validate the report first, so no orphan project is left. */
 export async function createPresentationFromReport(ownerId: string, sessionId: string) {
   const source = await buildReportSource(ownerId, sessionId);
-  const starter = createStarterDeck("editorial");
-  const deck = { ...starter, title: source.title.trim().slice(0, 120) || starter.title };
+  const deck = blankDeck(source.title || "Presentasi baru");
   const state: PresentationEnvelope = { kind: "presentation", schemaVersion: 1, revision: 1, updatedAt: nowIso(), deck, history: [], source };
   await prisma.project.create({ data: { projectId: deck.id, ownerId, metadata: state as unknown as Prisma.InputJsonValue } });
   return projectPayload(state);
@@ -412,8 +437,16 @@ export async function finishDraftDeck(ownerId: string, projectId: string, runId:
   const draft = readRunDraft(row.meta);
   if (!draft.slides.length) return { success: false, error: "Draft masih kosong. Tulis slide dengan writeSlides terlebih dahulu." };
   const state = await readPresentationState(ownerId, projectId);
-  const deck = { ...state.deck, title: draft.title || state.deck.title, slides: draft.slides };
-  return commitPresentationRun(ownerId, projectId, runId, deck, claimToken, evidenceText);
+  // Gambar dokumen yang disetujui pengguna pasti masuk deck: yang belum dipasang AI ditambahkan sebagai slide figure.
+  const placed = placeApprovedFigures(draft.slides, state.plan?.figures ?? [], documentFigures(state));
+  const deck = { ...state.deck, title: draft.title || state.deck.title, slides: placed.slides };
+  const result = await commitPresentationRun(ownerId, projectId, runId, deck, claimToken, evidenceText);
+  if (!result.success || (!placed.added.length && !placed.skipped.length)) return result;
+  return {
+    ...result,
+    ...(placed.added.length ? { gambarDitambahkan: `Server menambahkan ${placed.added.length} slide gambar yang disetujui pengguna: ${placed.added.join("; ")}.` } : {}),
+    ...(placed.skipped.length ? { gambarTidakMuat: `Batas ${MAX_CHAT_SLIDES} slide atau 12 gambar per presentasi tercapai, gambar ini belum masuk: ${placed.skipped.join("; ")}. Sampaikan ke pengguna.` } : {}),
+  };
 }
 
 export async function commitPresentationRun(ownerId: string, projectId: string, runId: string, output: unknown, claimToken: string, evidenceText = "") {
@@ -442,7 +475,12 @@ export async function commitPresentationRun(ownerId: string, projectId: string, 
     deck = { ...deck, title: stripDashes(deck.title), slides: deck.slides.map((slide) => slide.locked ? slide : { ...slide, title: stripDashes(slide.title), eyebrow: slide.eyebrow ? stripDashes(slide.eyebrow) : slide.eyebrow, body: slide.body.map((item) => stripDashes(item)), notes: slide.notes ? stripDashes(slide.notes) : slide.notes }) };
     // The look is applied by the server from the plan, never taken from model-written deck fields.
     const locked = state.deck.slides.some((slide) => slide.locked);
-    deck = { ...deck, design: operation.operation === "chat" && !locked ? planDesign(state) ?? state.deck.design : state.deck.design };
+    // Desain rencana hanya diterapkan bila rencana ditulis run ini atau proyek masih baru: template yang diganti
+    // pengguna lewat galeri tidak dikembalikan oleh revisi chat berikutnya, dan dekorasi tidak diacak ulang tiap revisi.
+    const planIsCurrent = (state.revision === 1 && !state.history.length) || state.plan?.runId === runId;
+    deck = { ...deck, design: operation.operation === "chat" && !locked && planIsCurrent ? planDesign(state) ?? state.deck.design : state.deck.design };
+    // Gambar dokumen (diagram, flowchart, tangkapan layar) tampil utuh, tidak dipotong bingkai foto.
+    if (operation.operation !== "revise") deck = { ...deck, slides: keepFiguresWhole(deck.slides, new Set(documentFigures(state).map((figure) => figure.fileId))) };
     // Animasi deck (K23 dikoreksi 2026-11-15): hanya bila pengguna memintanya lewat plan; tanpa jawaban tetap tanpa animasi.
     if (operation.operation === "chat" && !locked) {
       const animation = state.plan?.animation ?? state.deck.animation;

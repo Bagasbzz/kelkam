@@ -1407,7 +1407,7 @@ Disetujui pemilik (usulan 1–3). Hanya `src/lib/report/final-review.ts` dan tes
 - Tes: `scripts/report-material-fix.test.ts` (7 tes). Tanpa API sungguhan.- Hasil: `tsc` bersih, eslint bersih, 391/391 tes lulus (satu tes lama `report-citations` disesuaikan: sitasi tanpa
   akhiran kini memberi saran "pakai 2026a/2026b"). Menunggu persetujuan commit.
 
-## 33. Audit sistem dan UI Presentasi (permintaan pemilik 2026-11-30, RANCANGAN, belum dikerjakan)
+## 33. Audit sistem dan UI Presentasi (permintaan pemilik 2026-11-30; P1–P3 DIKERJAKAN di bagian 35, P4–P6 RANCANGAN)
 
 **Keluhan pemilik:** tampilan lama masih muncul, sering gagal ("Layanan AI belum dapat menyelesaikan permintaan"),
 animasi belum pasti berfungsi, UI kurang rapi, sebagian fitur tidak berfungsi penuh atau tidak berguna, contoh
@@ -1497,3 +1497,62 @@ dan (bila diizinkan) `SELECT id, status, error, step_count, events FROM agent_ru
 - Catatan: `engine.ts` menamai error non-AI (mis. Zod) sebagai "koneksi layanan"; tidak diubah (file hanya boleh
   dibaca). Usulan: bedakan error aplikasi dari error provider agar diagnosis lebih cepat.
 - Tes: `scripts/presentation-run-meta.test.ts` (3 tes), tambahan di `scripts/report-material-fix.test.ts` (ZIP utuh).
+
+## 35. Presentasi: galeri template penuh, ganti template, buang tampilan lama, gambar dari dokumen (2026-11-30, DIKERJAKAN, belum di-commit, branch `feat/presentasi-template-alur`)
+
+**Permintaan pemilik:** kerjakan P1–P3 bagian 33, ditambah: AI PPT harus bisa memasukkan gambar dari dokumen,
+berkas, atau laporan pengguna (activity diagram, flowchart, dll.) ke slide bila pengguna mau, wajib ditanyakan dulu,
+dan dipasang rapi serta sesuai.
+
+**P1 Galeri template penuh (tanpa biaya AI)**
+- `src/lib/presentation/sample-deck.ts`: satu deck contoh 12 halaman (sampul, agenda, pembatas bagian, poin, foto,
+  kartu, tahapan, angka, perbandingan, gambar/diagram, kutipan, penutup), dirender dengan setiap template.
+  `applyTemplate` mengganti `deck.design` saja (seed, institusi, logo tetap; isi, urutan, gambar, posisi tetap).
+- `TemplateGallery.tsx`: jendela galeri. Kiri daftar template (Rapi dan formal / Estetik dan kreatif), kanan pratinjau
+  besar per halaman (panah, tombol keyboard kiri/kanan, strip semua halaman). Setelah deck jadi, pratinjau bisa memakai
+  "Slide Anda" atau "Contoh isi".
+
+**P2 Alur**
+- Proyek baru: panel kanan "Pilih tampilan" berisi sampul tiap template; klik membuka galeri, "Pakai template ini"
+  mengirim "Tampilan: <nama>" ke chat (cara lama, AI tetap memegang konteks). Tombol "Biarkan AI memilih" tanpa
+  biaya AI. Template pilihan ditampilkan.
+- Setelah deck jadi: tombol "Template" di toolbar, "Ganti template" di panel slide dan tab Tampilan. Penggantian
+  langsung disimpan bila tidak ada perubahan lain (versi lama di tab Versi). Slide terkunci diberi konfirmasi.
+- `commitPresentationRun`: desain dari rencana AI hanya diterapkan bila rencana ditulis run yang sama
+  (`plan.runId`, baru) atau proyek masih baru. Sebelumnya setiap revisi chat menerapkan ulang template rencana lama
+  dan seed acak, sehingga template yang diganti pengguna akan kembali dan dekorasi berubah tiap revisi.
+
+**P3 Buang tampilan lama**
+- Proyek baru (`createPresentation`, `createPresentationFromReport`) memakai `blankDeck`: satu sampul dengan template
+  Seminar Minimal, bukan 5 slide demo renderer lama. Editor proyek baru menampilkan "Belum ada slide"; Tayangkan,
+  Template, dan Unduh PPTX nonaktif sampai AI menghasilkan deck. Proyek lama yang masih berisi demo ikut tersembunyi
+  (kondisi sama: revisi 1 tanpa riwayat).
+- `VisualControls`: gaya visual, konsep, motif, dan latar disembunyikan untuk deck bertemplate (tidak dibaca renderer
+  kit). Tersisa animasi per slide dan gambar AI.
+- Komposisi: deck bertemplate memakai 12 komposisi baru dengan label Indonesia; layout lama ditampilkan sebagai
+  padanannya. "Variasi tata letak lain" diganti nama "Acak ulang dekorasi" (yang diubah memang dekorasi).
+
+**Gambar dari dokumen/laporan ke slide**
+- Ekstraksi (`material-images.ts`): DOCX/PPTX/PDF dan kini ZIP; sampai 12 gambar per dokumen (sebelumnya 6), PDF
+  dipindai 20 halaman (sebelumnya 2). Keterangan DOCX ("Gambar 3.2 Activity Diagram Login") dibaca dari paragraf di
+  sekitar gambar dan menjadi judul gambar. ZIP: ikon/aset build dilewati, nama file diagram/tangkapan layar
+  didahulukan. Gambar kecil (ikon, garis) dilewati. Dari Laporan: sampai 3 dokumen bahan (termasuk ZIP), 8 gambar
+  per dokumen, ditambah diagram laporan yang disetujui.
+- Wajib tanya: status chat memisahkan "Gambar dari dokumen" (tanpa logo) dan menandai "BELUM DITANYAKAN".
+  `setPlan` ditolak bila ada gambar dokumen tetapi `figures` belum diisi; `figures` = fileId yang disetujui
+  (maks. 10, `[]` bila menolak). Jawaban berlaku untuk giliran berikutnya.
+- Saat AI bertanya, chat menampilkan gambar-gambar itu sebagai pilihan bergambar (centang lalu "Masukkan N gambar
+  terpilih", "Masukkan semua", "Tanpa gambar dokumen").
+- Pasti masuk: `finishDraftDeck` menambahkan slide figure sebelum penutup untuk gambar yang disetujui tetapi belum
+  dipasang AI (patuh batas 20 slide dan 12 aset gambar; yang tidak muat dilaporkan ke AI).
+- Rapi: gambar dokumen selalu `cutout` (tampil utuh, tidak dipotong bingkai foto, tidak jadi latar samar).
+  Komposisi figure tanpa penjelasan samping memakai lebar penuh (diagram besar).
+- Manual: panel "Gambar dari bahan" di Chat AI (status dipakai di slide berapa) dan tombol "Gambar dari bahan" di Edit
+  slide (dipasang di slide ini bila komposisinya menampilkan gambar, selain itu jadi slide baru setelahnya).
+
+**Tes:** `scripts/presentation-templates.test.ts` (8 tes, termasuk keterangan DOCX dari JSZip, gerbang setPlan,
+penambahan slide gambar, template pengguna tidak dikembalikan); `presentation-canvas.test.ts` diperbarui (proyek
+baru tanpa slide demo). Tanpa panggilan API sungguhan.
+
+**Belum dikerjakan (perlu persetujuan):** P4 keandalan (buang `commit_deck` dari tools chat, dll.), P5 pesan error
+dan "Coba lagi", P6 uji animasi per preset di PowerPoint.
