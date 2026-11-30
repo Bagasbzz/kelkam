@@ -101,13 +101,22 @@ export const presentasiAgentDriver: AgentDriver = {
           // Gerbang mutu: auditor AI memeriksa draft sebelum deck diserahkan ke pengguna.
           const audit = await readDeckAuditRound(ctx.run.ownerId, ctx.run.sessionId, ctx.run.id);
           let note = "";
-          if (audit.slides.length) {
+          if (audit.slides.length && audit.unchanged) {
+            // AI memanggil finishDeck lagi tanpa menulis ulang slide (log 2026-11-30: dua putaran audit ±25 dtk
+            // dibayar untuk draft yang sama). Ingatkan sekali; panggilan berikutnya langsung diserahkan dengan catatan.
+            if (audit.meta.deckAuditReminded !== true) {
+              await saveDeckAuditRound(ctx.run.ownerId, ctx.run.sessionId, ctx.run.id, { ...audit.meta, deckAuditReminded: true }, audit.round, audit.note, audit.slides);
+              return { success: false, error: "Belum ada slide yang diubah sejak audit terakhir. Perbaiki slide yang disebut auditor dengan writeSlides (id sama). Bila masalahnya tidak bisa diperbaiki dari bahan, panggil finishDeck lagi dan deck diserahkan dengan catatan." };
+            }
+            note = audit.note || "Deck diserahkan dengan catatan audit: temuan auditor sebelumnya belum diperbaiki.";
+            ctx.emit(note);
+          } else if (audit.slides.length) {
             const round = audit.round + 1;
             ctx.emit(`Auditor AI memeriksa ${audit.slides.length} slide (putaran ${round})...`);
             const state = await readPresentationState(ctx.run.ownerId, ctx.run.sessionId);
             const verdict = await runWithAiOwner(ctx.run.ownerId, "presentasi:audit", () => reviewDeck({ slides: audit.slides, state, round }));
             if (verdict.verdict === "perbaiki" && !verdict.aiUnavailable && round <= MAX_DECK_FIX_ROUNDS) {
-              await saveDeckAuditRound(ctx.run.ownerId, ctx.run.sessionId, ctx.run.id, audit.meta, round, verdict.summary);
+              await saveDeckAuditRound(ctx.run.ownerId, ctx.run.sessionId, ctx.run.id, { ...audit.meta, deckAuditReminded: false }, round, deckAuditNote(verdict), audit.slides);
               ctx.emit(`Auditor meminta perbaikan pada ${verdict.issues.filter((issue) => issue.severity !== "ringan").length} hal, slide diperbaiki dulu`);
               return { success: false, error: deckFixMessage(verdict, audit.slides, round) };
             }

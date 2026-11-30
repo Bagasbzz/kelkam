@@ -22,7 +22,7 @@ import { diagramToSvg, summarizeDiagram } from "@/lib/uml/render-svg";
 import { resolveLaneWidth } from "@/lib/uml/theme";
 import type { DiagramEdge, DiagramNode } from "@/lib/types/diagram";
 import { exportSessionDocx } from "./export-docx";
-import { MATERIAL_TOOL_DEFS, MATERIAL_TOOL_IMPL, materialImageAsPng, type MaterialToolContext } from "./material-tools";
+import { MATERIAL_TOOL_DEFS, MATERIAL_TOOL_IMPL, materialImageAsPng, readFullCodeMaterial, type MaterialToolContext } from "./material-tools";
 import { saveUpload } from "@/lib/storage/upload";
 import { runWithAiOwner } from "@/lib/server/ai-budget";
 import { classifyReportIntent, normalizeReportIntent, reportIntentPrompt, type ReportIntent } from "@/lib/report/report-intent";
@@ -284,7 +284,8 @@ async function buildProjectPayload(session: { id: string; ownerId: string; brief
   const b = session.brief;
   const intent = normalizeReportIntent(b.intent);
   const mats = session.materials.length
-    ? session.materials.map((m) => ({ id: m.id, kind: m.kind, title: m.title, content: m.content, fileName: m.fileName }))
+    // ZIP proyek dibaca ulang utuh dari file aslinya (dokumentasi + seluruh kode); penulis bab memilih bagian relevan.
+    ? await Promise.all(session.materials.map(async (m) => ({ id: m.id, kind: m.kind, title: m.title, content: (await readFullCodeMaterial(session.ownerId, m)) ?? m.content, fileName: m.fileName })))
     : [{ id: "brief", kind: "note", title: "Brief dari percakapan", content: JSON.stringify(b) }];
   // Ilustrasi: gabungan rencana (prompt → job membuatkan) + image job yang sudah jadi (done, judul harus persis di placeholder).
   const imageJobs = intent.outputMode === "citations_only" || intent.diagrams === "omit" ? [] : await listImageJobs(session.ownerId, { sessionId: session.id, limit: 30 }).catch(() => []);

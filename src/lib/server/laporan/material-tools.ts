@@ -65,6 +65,30 @@ async function loadMaterialBytes(ctx: MaterialToolContext, ref: unknown) {
 
 const isPlainZip = (buffer: Buffer, name: string) => hasZipSignature(buffer) && !OFFICE_RE.test(name);
 
+/** Batas teks proyek utuh untuk penulisan Laporan; dipilih per bab, tidak dikirim seluruhnya ke AI. */
+export const FULL_CODE_MAX_CHARS = 800_000;
+
+/**
+ * Teks SELURUH proyek dari ZIP bahan (2026-11-30): dokumentasi dulu, lalu kode, sampai 400 file × 40.000 karakter.
+ * Unggahan awal hanya menyimpan ±110.000 karakter (dokumen catatan teknis Pustasi tidak ikut). Penulis bab tetap
+ * menerima ±16.000 karakter yang paling relevan per bab, tetapi kini dipilih dari seluruh proyek.
+ * null bila bahan bukan ZIP, tidak punya file asli, atau gagal dibaca (pemanggil memakai teks lama).
+ */
+export async function readFullCodeMaterial(ownerId: string, material: { fileId?: string; fileName?: string; title: string; kind: string }): Promise<string | null> {
+  if (!material.fileId || material.kind !== "code") return null;
+  try {
+    const meta = await prisma.fileUpload.findFirst({ where: { id: material.fileId, ownerId }, select: { size: true, originalName: true } });
+    if (!meta || meta.size > MAX_MATERIAL_BYTES) return null;
+    const buffer = await readUpload(material.fileId, ownerId);
+    const name = material.fileName || meta.originalName;
+    if (!buffer || !isPlainZip(buffer, name)) return null;
+    const result = await extractTextFromBuffer(buffer, name, { maxChars: FULL_CODE_MAX_CHARS, maxCharsPerZipFile: 40_000, maxZipFiles: 400, docsFirst: true });
+    return result.content || null;
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Tools
 // ---------------------------------------------------------------------------

@@ -57,6 +57,10 @@ export interface ExtractOptions {
   maxChars?: number;
   /** Batas karakter per file di dalam ZIP (default 5k). */
   maxCharsPerZipFile?: number;
+  /** Batas jumlah file teks yang dibaca dari ZIP (default 80, maks. 1.000). */
+  maxZipFiles?: number;
+  /** Baca dokumentasi proyek (README, *.md, *.txt, docs/) sebelum kode; dipakai saat seluruh proyek dibaca. */
+  docsFirst?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -826,11 +830,14 @@ export async function extractZip(
     .sort((a, b) => a.localeCompare(b));
 
   // Entry yang bisa dibaca → urut prioritas. File > 2 MB dan lockfile/minified dilewati.
+  // docsFirst: dokumentasi proyek (catatan teknis, status fitur, hasil uji) paling berguna untuk laporan.
+  const isDoc = (name: string) => /\.(md|mdx|txt)$/i.test(name) || /(^|\/)README(\.|$)/i.test(name);
+  const priority = (name: string) => (options.docsFirst && isDoc(name) ? -1 : filePriority(name));
   const readable = visible
     .filter((entry) => (isTextLikePath(entry.name) || /(^|\/)README(\.|$)/i.test(entry.name)) && !NOISE_FILE.test(entry.name))
     .filter((entry) => entry.declaredSize <= MAX_ZIP_ENTRY_BYTES)
-    .sort((a, b) => filePriority(a.name) - filePriority(b.name))
-    .slice(0, MAX_ZIP_FILES_READ);
+    .sort((a, b) => priority(a.name) - priority(b.name))
+    .slice(0, Math.min(Math.max(options.maxZipFiles ?? MAX_ZIP_FILES_READ, 1), 1_000));
 
   const folders = [...folderCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 40);
   const header =

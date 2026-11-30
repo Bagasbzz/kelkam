@@ -1264,7 +1264,7 @@ Disetujui pemilik (usulan 1–3). Hanya `src/lib/report/final-review.ts` dan tes
   tidak menulis ulang ±20 ribu token). Belum diusulkan rinci; ada risiko mutu karena bahan tidak lagi dipilih per bab.
 - Cek pencatatan biaya Diagram/UML.
 
-## 31. Batas output Presentasi dan Diagram (2026-11-30, belum di-commit, branch `perf/presentasi-uml-hemat`)
+## 31. Batas output Presentasi dan Diagram (2026-11-30, SELESAI, commit `d9ea05a`, deploy hijau)
 
 **Data (ai_usage + log MindAku akun web, 2026-11-29):**
 - Auditor Presentasi (`presentasi:audit`): keempat panggilan tercatat berhenti tepat di output 2.000 token. JSON vonis
@@ -1306,6 +1306,194 @@ Disetujui pemilik (usulan 1–3). Hanya `src/lib/report/final-review.ts` dan tes
   `generateConceptForReport`/`generateUmlForReport`, jalur yang sama dengan batas 1.800/2.800 yang dinaikkan di sini;
   penyebab pastinya perlu baris log job "Diagram … tidak jadi dibuat: …".
 
+**Catatan dari percakapan laporan Pustasi (job `report_973f7136…`, 2026-11-30), RANCANGAN, belum dikerjakan:**
+- Bahan: ZIP kode 110 ribu karakter. Asisten hanya membaca dokumen, konfigurasi, `main.dart`, dan model; SQL dan layar
+  fitur "dibaca nanti saat menyusun bab". Hasil: 160 penanda `[ISI DATA]` (4 + 10 + 44 + 102) dan auditor menyebut
+  datanya ada di bahan. Dugaan: penulis bab tidak menerima bagian bahan yang relevan. Perlu dicek cara bahan
+  diteruskan ke penulisan bab sebelum mengubah apa pun.
+- Sitasi "Mayharis, 2026 (ambigu)": dua sumber dengan penulis dan tahun sama. Muncul di semua bab dan bertahan 3 kali
+  audit, jadi putaran perbaikan AI tidak bisa menyelesaikannya. Usulan: akhiran a/b diberikan otomatis di daftar
+  referensi sebelum bab ditulis.
+- "sedangkan, 2025" terbaca sebagai sitasi: kemungkinan salah deteksi di pemeriksa sitasi lokal.
+- Rencana 8 diagram, hasil 3 diagram; 5 gambar tidak ada di DOCX.
+- Kesimpulan: sebagian besar temuan audit tidak bisa diperbaiki oleh putaran AI (data tidak diterima, aturan akhiran
+  sitasi), sehingga putaran perbaikan (±53% biaya laporan ini) terbuang. Perbaikan akar masalah sekaligus menghemat
+  biaya dan menaikkan mutu.
+
 **Perlu dicek setelah deploy:** satu deck uji Presentasi lalu
 `SELECT run_id, step, operation, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, created_at FROM ai_usage WHERE operation LIKE '%presentasi%' AND created_at > '2026-11-30' ORDER BY created_at;`
 (cache terbaca di langkah 2 dst., output audit < 4.000, catatan deck tidak lagi "auditor AI tidak tersedia").
+
+## 32. Laporan: bahan kode, sitasi ambigu, putaran perbaikan (2026-11-30, DIKERJAKAN, belum di-commit, branch `perf/laporan-bahan-dan-perbaikan`)
+
+**Hasil penyelidikan (kode dibaca, tidak diubah):**
+1. **Bahan kode yang diterima penulis bab sangat sedikit.** `generate-report.ts` `selectSourceMaterial` (baris 721–764):
+   tiap sumber menyumbang kepala (kode: 2.400 karakter) + **maks. 4 potongan × 650 karakter**. Dengan satu bahan
+   ZIP 110 ribu karakter, penulis bab hanya melihat ±5.000 karakter (±4,5% kode), padahal jatah bahan per bab 16.000.
+   Potongan dipilih dari kata kunci judul bab berbahasa Indonesia yang jarang cocok dengan kode; hanya potongan yang
+   memuat baris `[file: …route|model|schema…]` mendapat nilai tambahan. Bab panjang yang ditulis per bagian memakai
+   pilihan bahan yang sama untuk semua bagian. Ini penyebab utama 160 penanda `[ISI DATA]`.
+2. **Putaran perbaikan tidak menerima bahan.** `auditChapter` (baris 1081–1090) hanya mengirim bab, temuan, dan
+   referensi; tanpa `sumber`. Prompt perbaikan meminta penanda dibiarkan bila data tidak ada. Akibatnya temuan
+   "[ISI DATA] belum diisi" (tingkat sedang, `final-review.ts` baris 88–89) memicu putaran perbaikan yang pasti tidak
+   bisa mengisinya, lalu bab ditulis ulang dengan hasil hampir sama (output identik 9.698 dan 6.741 token di dua
+   putaran).
+3. **Sitasi ambigu tidak pernah bisa diselesaikan.** `auditCitations` (baris 1246–1249) menandai "ambigu; tambahkan
+   suffix tahun a/b" bila dua referensi punya nama dan tahun sama, dan prompt penulis berkata "pertahankan suffix a/b
+   bila tersedia". Namun tidak ada kode yang memberi akhiran a/b pada referensi, jadi penulis maupun putaran perbaikan
+   tidak punya cara menyitasi yang benar. Temuan ini tingkat sedang (baris 97) dan ikut memicu putaran perbaikan.
+4. "sedangkan, 2025": salah deteksi sitasi naratif (`authorYearCitations`, baris 1144–1153); kata biasa terbaca
+   sebagai nama penulis. Penyebab persis belum dipastikan.
+
+**Usulan (menunggu persetujuan pemilik):**
+- A. Bahan kode per bab: potongan dari sumber kode boleh mengisi seluruh jatah 16.000 (tidak dibatasi 4 potongan),
+  potongan dikelompokkan per file, dan prioritas file mengikuti jenis bab (perancangan/metode: skema SQL, model,
+  migrasi; hasil/implementasi: layar, service, route). Bab yang ditulis per bagian memilih bahan memakai judul
+  sub-babnya. Biaya: input bertambah ±3.700 token per panggilan bab (±$0,015–0,024).
+- B. Akhiran a/b otomatis: referensi dengan nama dan tahun sama diberi tahun "2026a"/"2026b" di data untuk penulis,
+  pemeriksa sitasi, dan daftar pustaka. Tanpa token AI.
+- C. Putaran perbaikan diberi bahan bab yang sama dengan penulis (usulan A), sehingga `[ISI DATA]` yang datanya ada
+  bisa diisi. Bila putaran berikutnya hanya menyisakan temuan yang sama (tidak ada kemajuan), putaran berhenti dan
+  hasil dikirim dengan catatan.
+- D. Pemeriksa sitasi mengabaikan kata umum bahasa Indonesia ("sedangkan", "menurut", "oleh", dan sejenisnya) sebagai
+  nama penulis.
+- E. Aturan mutu skripsi (diambil dari panduan penulisan skripsi kiriman pemilik, 2026-11-30). Hanya aturan bab yang
+  sedang ditulis yang dikirim ke penulis (±400–800 karakter per bab, bukan seluruh panduan):
+  - Pendahuluan: alur latar belakang konteks → masalah → bukti → solusi terdahulu → gap → arah penelitian; tanpa
+    pembuka klise ("seiring perkembangan zaman"); tanpa klaim mutlak "belum pernah diteliti"; tiap rumusan masalah
+    punya tujuan yang sepadan; batasan (sengaja) dibedakan dari keterbatasan (kendala).
+  - Tinjauan pustaka: penelitian terdahulu disintesis (persamaan, perbedaan, keterbatasan), bukan ringkasan satu per
+    satu; landasan teori hanya konsep yang dipakai; kerangka pemikiran adalah alur logika penelitian, bukan flowchart
+    program.
+  - Metode: jenis/desain penelitian dibedakan dari metode pengembangan (Waterfall/Prototyping bukan metode penelitian);
+    alat dan bahan dengan versi; metrik/pengujian harus sesuai tujuan (black-box tidak membuktikan performa atau
+    kemudahan penggunaan).
+  - Hasil dan pembahasan: hasil dipisah dari interpretasi; hasil uji yang belum dilakukan tidak boleh ditulis seolah
+    sudah (proposal ≠ skripsi final).
+  - Penutup: kesimpulan hanya menjawab rumusan masalah dari hasil yang ada; saran spesifik dari keterbatasan.
+  - Auditor akhir ditambah satu pemeriksaan keselarasan: setiap rumusan masalah punya tujuan, metode, bagian hasil, dan
+    butir kesimpulan yang sepadan.
+  - Tidak diambil: format halaman (sudah ada di templat kampus), materi statistik/ML/SUS, roadmap belajar.
+- Perkiraan: putaran perbaikan (±53% biaya laporan Pustasi, ±$1,5–2,5) tidak lagi terbuang; jumlah `[ISI DATA]` turun
+  karena data dari kode sampai ke penulis.
+- Uji offline usulan A memakai ZIP Pustasi (bila pemilik mengirim): cek file mana yang terpilih per bab tanpa API.
+- Diagram (5 dari 8 tidak jadi): menunggu baris log job "Diagram … tidak jadi dibuat: …".
+
+**Dikerjakan (disetujui pemilik 2026-11-30, "oke mulai eksekusi"):**
+- A `generate-report.ts` `selectSourceMaterial` (diekspor): bahan kode dipecah per `[File: …]`, potongan di batas baris,
+  prioritas file menurut jenis bab dari judul (`chapterKind`, `codeFilePriority`), maks. 6 potongan per file, boleh
+  mengisi seluruh jatah 16.000; potongan digabung per file dengan label path dan urutan asli. Bahan non-kode tetap
+  aturan lama (maks. 4 potongan per sumber). Bab yang ditulis per bagian memakai judul sub-bab untuk memilih bahan.
+- B `withYearSuffixes` di `compactProject`: referensi APA/Harvard dengan nama penulis pertama dan tahun sama diberi
+  2026a/2026b (urut judul), juga di entri sitasi siap pakai. IEEE/Vancouver tidak diubah. `citationKey` kini menerima
+  tipe struktural.
+- C `auditChapter`: bila ada `temuanAuditor` (mode lengkap), payload membawa `sumber` dari `selectSourceMaterial` dan
+  prompt meminta mengganti `[ISI DATA]` yang datanya ada di sumber. Audit bab biasa tidak membawa bahan (awal prompt
+  tetap sama untuk cache). `final-review.ts` `madeProgress`: putaran perbaikan berikutnya dihentikan bila bobot masalah
+  penahan tidak turun, jumlah `[ISI DATA]` tidak berkurang, dan tidak ada temuan otomatis yang hilang
+  (`report-jobs.ts` `runReviewStep`, log "perbaikan putaran sebelumnya tidak mengurangi masalah, putaran dihentikan").
+- D `authorYearCitations`: kata umum (sedangkan, menurut, pada, nama bulan, dsb.) dan kata berhuruf kecil di awal
+  tidak dianggap nama penulis.
+- E `chapterQualityRules` (diekspor): aturan per jenis bab (pendahuluan, tinjauan, metode, hasil, penutup), dikirim
+  hanya untuk bab yang ditulis dan hanya di laporan penuh. Auditor akhir butir 7 "Keselarasan" (rumusan masalah →
+  tujuan → metode → hasil → kesimpulan; hasil uji yang belum dilakukan tidak ditulis seolah sudah) untuk laporan penuh.
+- **Uji offline ZIP Pustasi** (extractor aplikasi, tanpa API; skrip di folder sementara di luar repo): bahan per bab
+  naik dari ±4.400–5.600 karakter (4 potongan, bab Metode hanya struktur folder) menjadi ±16.800–17.500 karakter.
+  Bab Metode kini menerima semua migrasi SQL, `models.dart`, `pustasi_repository.dart`, `pubspec.yaml`; bab Hasil
+  menerima layar fitur (`books_screens`, `community_screens`, `meetup_screens`, `auth_screen`, …) dan repository.
+  Catatan: dokumen `catatan_teknis/*.md` (STATUS_FITUR, ACCEPTANCE_TESTS, dll.) tidak ikut terbaca oleh extractor ZIP
+  (batas 110.000 karakter habis oleh kode lebih dulu karena prioritas `.md` rendah); belum diubah.
+- Biaya: input bab naik ±3.700 token per panggilan (±$0,015–0,024); putaran perbaikan tanpa kemajuan tidak lagi dibayar.
+- Tes: `scripts/report-material-fix.test.ts` (7 tes). Tanpa API sungguhan.- Hasil: `tsc` bersih, eslint bersih, 391/391 tes lulus (satu tes lama `report-citations` disesuaikan: sitasi tanpa
+  akhiran kini memberi saran "pakai 2026a/2026b"). Menunggu persetujuan commit.
+
+## 33. Audit sistem dan UI Presentasi (permintaan pemilik 2026-11-30, RANCANGAN, belum dikerjakan)
+
+**Keluhan pemilik:** tampilan lama masih muncul, sering gagal ("Layanan AI belum dapat menyelesaikan permintaan"),
+animasi belum pasti berfungsi, UI kurang rapi, sebagian fitur tidak berfungsi penuh atau tidak berguna, contoh
+tampilan hanya sampul, ingin alur pilih template dulu atau rekomendasi AI, dan bisa ganti template setelah jadi.
+
+**Temuan dari kode (dibaca, tidak diubah):**
+1. **Tampilan lama.** Proyek baru dibuat dengan `createStarterDeck("editorial")` (`repository.ts:58`, juga
+   `createPresentationFromReport`): 5 slide demo "Membaca ruang, merawat kota" dengan renderer lama (`layoutSlide`,
+   tanpa `design.kit`). Itu yang terlihat di Edit slide, di filmstrip, dan bisa ikut diunduh sebagai PPTX.
+2. **Kontrol yang tidak berpengaruh pada template baru.** Semua template sekarang memakai renderer kit (`kits.ts`),
+   yang tidak membaca `slide.visual` (motif, latar) maupun `deck.artDirection`. Jadi di tab Tampilan, "Gaya visual
+   presentasi", "Konsep visual", "Elemen ilustratif", dan "Latar belakang" (`VisualControls.tsx`) tidak mengubah apa
+   pun. Pilihan "Komposisi" (`PresentationWorkspace.tsx:329`) hanya berisi 5 layout lama, padahal AI memakai 12 layout
+   baru (cover, agenda, stats, process, compare, figure, …), sehingga nilainya salah tampil.
+3. **Contoh tampilan hanya sampul.** `TemplatePicker` merender satu slide `cover` per template
+   (`PresentationPlanPanel.tsx:30-36`). Tidak ada pratinjau halaman isi.
+4. **Ganti template.** Bisa lewat tab Tampilan (tombol nama template mengganti `deck.design` tanpa biaya AI), tetapi
+   tanpa gambar pratinjau, tersembunyi, dan nonaktif bila ada slide terkunci. Pemilih bergambar hanya muncul di proyek
+   baru.
+5. **Sering gagal.** Pesan berasal dari `engine.ts classifyAiFailure`: tiga gangguan AI berturut-turut (batas waktu,
+   HTTP 5xx, koneksi). Dugaan kuat: satu langkah model dibatasi `min(90 dtk, sisa segmen − 5 dtk)` dan segmen 95 dtk;
+   langkah menulis 3–4 slide dengan Claude bisa melewati batas itu, dan prefix tiap langkah besar (tools ±15 ribu
+   karakter termasuk `commit_deck` 6 ribu yang tidak dipakai di chat, system ±10 ribu, deck sampai 100 ribu).
+   Audit deck di dalam `finishDeck` memakai sampai 60 dtk dari segmen yang sama. **Perlu data untuk memastikan**:
+   baris `ai_usage` `agent:presentasi` dengan `ok=false` dan event run yang gagal (`agent_runs.events`, perlu izin).
+   `engine.ts` hanya boleh dibaca; perbaikan di sana perlu izin pemilik.
+6. **Status membingungkan.** Saat audit/segmen berikutnya, kartu progres menulis "Antre, melanjutkan…" sehingga tampak
+   macet; banner error merah tetap tampil dengan tombol "Muat ulang hasil" walau tidak ada hasil baru.
+7. **Animasi.** Rencana animasi (`motion.ts`) dipakai sama untuk tayangan web dan PPTX (`export-pptx.ts` menulis
+   `p:transition` dan `p:timing`), dan renderer kit memberi tanda `build` pada judul, isi, gambar, dan dekorasi. Ada
+   tes `presentation-motion.test.ts`. Belum pernah diverifikasi di PowerPoint asli dalam sesi ini. Pilihan "Animasi
+   slide ini" per slide ada di bagian lanjutan yang tersembunyi.
+8. **Fitur yang tidak dipakai UI:** route `generate`, `import-report`, `brief` (`/api/presentasi/brief`) tidak
+   dipanggil dari UI; `COMMIT_TOOL` ikut dikirim di setiap langkah chat walau ditolak di chat.
+
+**Usulan (menunggu persetujuan, dikerjakan bertahap):**
+- P1 Galeri template penuh: setiap template punya deck contoh ±10 halaman (sampul, agenda, bagian, poin, foto,
+  statistik, proses, perbandingan, kutipan, penutup) dari satu deck contoh yang sama, dirender dengan kit masing-masing;
+  dibuka sebagai modal pratinjau (geser per halaman) dengan tombol "Pakai template ini". Tanpa biaya AI.
+- P2 Alur: langkah awal "Pilih template" atau "Biarkan AI memilih"; setelah deck jadi, tombol "Ganti template" di
+  toolbar membuka galeri yang sama dan menerapkan ke seluruh deck (isi tetap, tanpa AI). Slide terkunci tetap
+  mengikuti template baru atau diberi konfirmasi.
+- P3 Buang tampilan lama: proyek baru tanpa deck demo (editor menampilkan keadaan kosong "Belum ada slide"), Unduh
+  dan Edit slide nonaktif sampai ada deck; kontrol yang tidak berpengaruh pada template kit disembunyikan; pilihan
+  Komposisi memakai 12 layout baru.
+- P4 Keandalan: pastikan penyebab gagal dari data (query di bawah), lalu perbaiki. Kandidat: buang `commit_deck` dari
+  tools chat, kecilkan blok deck di status, tulis 2 slide per langkah, audit deck di segmen sendiri, dan (bila
+  pemilik mengizinkan perubahan `engine.ts`) batas waktu langkah tidak dipotong sisa segmen.
+- P5 Status dan pesan: label progres yang jelas ("Auditor memeriksa slide…"), banner error dengan penyebab ringkas dan
+  tombol "Coba lagi" yang melanjutkan run, bukan "Muat ulang hasil".
+- P6 Animasi: uji ekspor PPTX tiap preset (tes otomatis untuk XML) dan pemilik membuka di PowerPoint; pilihan animasi
+  dipindah ke tempat yang terlihat.
+
+**Data yang diminta dari pemilik untuk P4:**
+`SELECT created_at, step, run_id, input_tokens, output_tokens, ok FROM ai_usage WHERE operation LIKE 'agent:presentasi%' AND created_at > '2026-11-30 13:00' ORDER BY created_at;`
+dan (bila diizinkan) `SELECT id, status, error, step_count, events FROM agent_runs WHERE kind = 'presentasi' AND created_at > '2026-11-30 13:00' ORDER BY created_at;`
+
+## 34. Perbaikan gagal Presentasi dan bacaan ZIP utuh untuk Laporan (2026-11-30, DIKERJAKAN, ikut commit bagian 32)
+
+**Data pemilik (ai_usage + agent_runs, 2026-11-30 13:43–14:10 UTC):**
+- Semua panggilan AI `ok=true`; tidak ada gangguan provider sungguhan. Dua run gagal berakhir dengan tiga "Gangguan AI
+  (koneksi layanan)" dalam ±3 milidetik, tanpa panggilan ke provider.
+- Run kedua mencatat penyebabnya: finishDeck gagal dengan Zod `unrecognized_keys: deckAuditNote, deckAuditRound`.
+- **Akar masalah:** `saveDeckAuditRound` menulis `deckAuditRound`/`deckAuditNote` ke meta run, tetapi
+  `parseRunOperation` (`repository.ts`) tidak membuangnya, dan `chatTurnSchema` strict. Setelah audit pertama meminta
+  perbaikan, segmen berikutnya gagal membuat system prompt (`assistant.ts` memanggil `parseRunOperation`), engine
+  menganggapnya gangguan AI, dan run gagal. Setiap deck yang ditolak auditor sekali pasti gagal di akhir.
+- Temuan kedua: setelah auditor menolak, AI langsung memanggil finishDeck lagi tanpa menulis ulang slide (3 dtk), jadi
+  dua putaran audit (±25 dtk dan biaya) dibayar untuk draft yang sama.
+
+**Perubahan:**
+1. `parseRunOperation` membuang `deckAuditRound`, `deckAuditNote`, `deckAuditHash`, `deckAuditReminded`. Kunci lain
+   tetap ditolak.
+2. `readDeckAuditRound` mengembalikan `unchanged` (hash draft = hash saat audit terakhir, `deckDraftHash`). finishDeck
+   untuk draft yang belum diubah tidak memanggil auditor: sekali diingatkan untuk memperbaiki dengan writeSlides,
+   panggilan berikutnya diserahkan dengan catatan audit terakhir. Catatan yang disimpan kini catatan lengkap
+   (`deckAuditNote(verdict)`), bukan hanya ringkasan.
+3. Bacaan ZIP utuh untuk Laporan: `extractZip` punya opsi `maxZipFiles` dan `docsFirst`; `readFullCodeMaterial`
+   (`material-tools.ts`) membaca ulang ZIP asli (dokumentasi dulu, s.d. 400 file × 40.000, total 800.000 karakter) saat
+   `buildProjectPayload`. Unggahan awal tetap 110.000 (tidak mengubah ukuran permintaan). Penulis bab tetap menerima
+   ±16.000 karakter paling relevan per bab, kini dipilih dari seluruh proyek; maks. potongan per file kode 6 → 4 agar
+   lebih banyak file masuk. Dokumen uji/status mendapat prioritas di bab hasil.
+- Uji offline ZIP Pustasi: pembacaan utuh 367.258 karakter, 48 dari 48 file teks, tidak terpotong; 11 dokumen
+  `catatan_teknis`/README kini terbaca. Bab Pendahuluan/Penutup mendapat dokumen proyek; bab Metode mendapat
+  BLUEPRINT + semua migrasi SQL + `models.dart` + repository; bab Hasil mendapat ACCEPTANCE_TESTS, STATIC_AUDIT,
+  STATUS_FITUR, dan layar fitur (layar per fitur lain masuk saat bab ditulis per sub-bab dengan judul fiturnya).
+- Catatan: `engine.ts` menamai error non-AI (mis. Zod) sebagai "koneksi layanan"; tidak diubah (file hanya boleh
+  dibaca). Usulan: bedakan error aplikasi dari error provider agar diagnosis lebih cepat.
+- Tes: `scripts/presentation-run-meta.test.ts` (3 tes), tambahan di `scripts/report-material-fix.test.ts` (ZIP utuh).

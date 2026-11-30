@@ -63,6 +63,28 @@ export function blocksApproval(issue: Pick<ReviewIssue, "severity">) {
   return issue.severity === "berat" || issue.severity === "sedang";
 }
 
+/** Bobot masalah penahan: berat 3, sedang 1. */
+const issueWeight = (issues: Array<Pick<ReviewIssue, "severity">>) => issues.reduce((sum, issue) => sum + (issue.severity === "berat" ? 3 : issue.severity === "sedang" ? 1 : 0), 0);
+/** Kunci temuan pemeriksaan otomatis tanpa angka, agar "Ada 44 penanda" dan "Ada 40 penanda" dianggap temuan yang sama. */
+const issueKey = (issue: Pick<ReviewIssue, "chapter" | "problem">) => `${issue.chapter ?? ""}|${issue.problem.toLowerCase().replace(/\d+/g, "#").replace(/\s+/g, " ").slice(0, 120)}`;
+const placeholderCount = (issues: Array<Pick<ReviewIssue, "problem">>) => issues.reduce((sum, issue) => sum + Number(/Ada (\d+) penanda \[ISI DATA\]/.exec(issue.problem)?.[1] ?? 0), 0);
+
+/**
+ * Apakah putaran perbaikan terakhir membawa kemajuan (2026-11-30)? Ya bila bobot masalah penahan turun, ada
+ * temuan lama yang hilang, atau jumlah penanda [ISI DATA] berkurang. Tidak ada kemajuan → putaran berikutnya
+ * hampir pasti menulis ulang bab yang sama, jadi dihentikan dan hasil dikirim dengan catatan.
+ */
+export function madeProgress(previous: ReviewIssue[], current: ReviewIssue[]) {
+  const before = previous.filter(blocksApproval);
+  const after = current.filter(blocksApproval);
+  if (!before.length) return true;
+  if (issueWeight(after) < issueWeight(before)) return true;
+  if (placeholderCount(after) < placeholderCount(before)) return true;
+  const now = new Set(after.map(issueKey));
+  // Temuan auditor AI berganti kata tiap putaran; hanya temuan otomatis yang bisa dibandingkan persis.
+  return before.some((issue) => issue.origin === "otomatis" && !now.has(issueKey(issue)));
+}
+
 // ---------------------------------------------------------------------------
 // 1. Pemeriksaan otomatis (0 token)
 // ---------------------------------------------------------------------------
@@ -206,7 +228,8 @@ Periksa dokumen UTUH terhadap:
 3. Kebenaran dan konsistensi: tidak ada kontradiksi antarbab, istilah/nama sistem/angka konsisten, tidak ada klaim fakta tanpa dasar.
 4. Sitasi: hanya dari daftar referensi, gaya ${compact.citationStyle || "APA"}, tidak ada sumber karangan; isi yang dikutip sesuai abstrak/jenis sumber.
 5. Kerapian: struktur heading bernomor, tidak ada kalimat meta ("berikut adalah"), pengulangan, kalimat terpotong, atau placeholder yang tertinggal.
-6. Bahasa: baku, jelas, akademik sesuai tingkat formalitas.
+6. Bahasa: baku, jelas, akademik sesuai tingkat formalitas.${compact.intent.outputMode === "full_report" && !compact.intent.explicit.scope ? `
+7. Keselarasan (laporan penelitian/skripsi): setiap rumusan masalah punya tujuan yang sepadan, dijawab metode di bab metode, dibahas di bab hasil, dan disimpulkan di bab penutup; hasil uji yang belum dilakukan tidak ditulis seolah sudah; kesimpulan tidak melampaui hasil. Pelanggaran = "berat".` : ""}
 
 Tingkat masalah: "berat" (salah isi, melanggar permintaan pengguna, bab tidak memenuhi tujuan, sitasi palsu), "sedang" (bagian penting dangkal, tidak konsisten, struktur rusak), "ringan" (gaya/ketik kecil).
 Vonis "lulus" HANYA bila tidak ada masalah berat atau sedang. Jangan mengada-adakan masalah; bila dokumen sudah baik, luluskan.${input.round > 1 ? "\nIni audit ulang: cek apakah masalah putaran sebelumnya (masalahSebelumnya) sudah beres, dan jangan menurunkan standar." : ""}

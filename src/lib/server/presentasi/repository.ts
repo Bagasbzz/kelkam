@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
@@ -471,10 +472,17 @@ export async function commitPresentationRun(ownerId: string, projectId: string, 
 }
 
 export function parseRunOperation(meta: Record<string, unknown>): RunOperation {
-  const { operation, committedRevision: _receipt, proposedRevision: _proposalReceipt, draft: _draft, ...input } = meta;
+  // Field yang ditulis server ke meta run (tanda terima, draft, putaran audit) bukan bagian operasi.
+  // 2026-11-30: deckAuditRound/deckAuditNote dulu tidak dibuang, sehingga skema strict menolak meta setelah audit
+  // pertama meminta perbaikan; system prompt, finishDeck, dan onFinish gagal dan run berakhir "Layanan AI belum dapat…".
+  const { operation, committedRevision: _receipt, proposedRevision: _proposalReceipt, draft: _draft, deckAuditRound: _round, deckAuditNote: _note, deckAuditHash: _hash, deckAuditReminded: _reminded, ...input } = meta;
   void _receipt;
   void _proposalReceipt;
   void _draft;
+  void _round;
+  void _note;
+  void _hash;
+  void _reminded;
   if (operation === "generate") return { operation, ...generateSchema.parse(input) };
   if (operation === "revise") return { operation, ...reviseSchema.parse(input) };
   if (operation === "chat") return { operation, ...chatTurnSchema.parse(input) };
@@ -498,12 +506,24 @@ export async function ensureCoverPlanImage(ownerId: string, projectId: string) {
 export async function readDeckAuditRound(ownerId: string, projectId: string, runId: string) {
   const row = await prisma.agentRun.findFirst({ where: { id: runId, ownerId, kind: "presentasi", sessionId: projectId }, select: { meta: true } });
   const meta = row?.meta && typeof row.meta === "object" && !Array.isArray(row.meta) ? row.meta as Record<string, unknown> : {};
-  return { round: typeof meta.deckAuditRound === "number" ? meta.deckAuditRound : 0, slides: readRunDraft(meta).slides, meta };
+  const slides = readRunDraft(meta).slides;
+  return {
+    round: typeof meta.deckAuditRound === "number" ? meta.deckAuditRound : 0,
+    slides,
+    meta,
+    /** Draft sama persis dengan yang terakhir diaudit: AI memanggil finishDeck lagi tanpa memperbaiki slide. */
+    unchanged: typeof meta.deckAuditHash === "string" && meta.deckAuditHash === deckDraftHash(slides),
+    note: typeof meta.deckAuditNote === "string" ? meta.deckAuditNote : "",
+  };
 }
 
-export async function saveDeckAuditRound(ownerId: string, projectId: string, runId: string, meta: Record<string, unknown>, round: number, note: string) {
+export function deckDraftHash(slides: readonly PresentationSlide[]) {
+  return createHash("sha256").update(JSON.stringify(slides)).digest("hex").slice(0, 32);
+}
+
+export async function saveDeckAuditRound(ownerId: string, projectId: string, runId: string, meta: Record<string, unknown>, round: number, note: string, slides: readonly PresentationSlide[] = []) {
   await prisma.agentRun.updateMany({
     where: { id: runId, ownerId, kind: "presentasi", sessionId: projectId, status: "running" },
-    data: { meta: { ...meta, deckAuditRound: round, deckAuditNote: note.slice(0, 1000) } as Prisma.InputJsonValue },
+    data: { meta: { ...meta, deckAuditRound: round, deckAuditNote: note.slice(0, 1000), deckAuditHash: deckDraftHash(slides) } as Prisma.InputJsonValue },
   });
 }

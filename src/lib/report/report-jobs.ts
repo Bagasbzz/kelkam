@@ -50,7 +50,7 @@ import { stripDashes } from "@/lib/ai/client";
 import { figurePlaceholders, normalizeFigureKey, reconcileFigurePlaceholders } from "@/lib/report/figure-placeholders";
 import { AiBudgetError, runWithAiOwner } from "@/lib/server/ai-budget";
 import { maintenanceBlocks } from "@/lib/server/maintenance";
-import { blocksApproval, checkReportLocally, fixInstructions, MAX_FIX_ROUNDS, parseVerdict, reviewReport, type ReviewChapter, type ReviewSeverity } from "@/lib/report/final-review";
+import { blocksApproval, checkReportLocally, fixInstructions, madeProgress, MAX_FIX_ROUNDS, parseVerdict, reviewReport, type ReviewChapter, type ReviewSeverity } from "@/lib/report/final-review";
 
 // ---------------------------------------------------------------------------
 // Jenis step. Disimpan lewat prefix `sectionId` supaya tidak perlu kolom baru:
@@ -1171,8 +1171,11 @@ async function runReviewStep(
   signal.throwIfAborted();
 
   // Bab yang bisa diperbaiki otomatis: punya masalah berat/sedang, bukan placeholder (penulisan gagal total).
+  // Putaran berhenti bila perbaikan sebelumnya tidak membawa kemajuan (2026-11-30): laporan Pustasi membayar
+  // putaran kedua yang menulis ulang bab hampir sama (output token identik), ±53% biaya laporan.
+  const stalled = previousIssues ? !madeProgress(previousIssues, verdict.issues.filter(blocksApproval)) : false;
   const byChapter = new Map<string, FinalChapter>(chapters.map((chapter) => [chapter.title, chapter]));
-  const targets = verdict.verdict === "perbaiki" && !verdict.aiUnavailable && round <= MAX_FIX_ROUNDS
+  const targets = verdict.verdict === "perbaiki" && !verdict.aiUnavailable && round <= MAX_FIX_ROUNDS && !stalled
     ? chapters.filter((chapter) => !chapter.placeholder && !chapter.long && verdict.issues.some((issue) => issue.chapter === chapter.title && blocksApproval(issue)))
     : [];
   const unassigned = verdict.issues.filter((issue) => blocksApproval(issue) && (!issue.chapter || !byChapter.has(issue.chapter)));
@@ -1200,7 +1203,7 @@ async function runReviewStep(
 
   if (verdict.verdict === "lulus") emit(`Audit akhir putaran ${round}: LULUS. ${verdict.summary}`);
   else if (targets.length) emit(`Audit akhir putaran ${round}: ${targets.length} bab diperbaiki lalu diaudit ulang (${targets.map((chapter) => chapter.title).join(", ")})`);
-  else emit(`Audit akhir putaran ${round}: masih ada ${verdict.issues.filter(blocksApproval).length} masalah; ${round > MAX_FIX_ROUNDS ? "batas putaran tercapai" : "tidak bisa diperbaiki otomatis"}, hasil dikirim dengan catatan`);
+  else emit(`Audit akhir putaran ${round}: masih ada ${verdict.issues.filter(blocksApproval).length} masalah; ${stalled ? "perbaikan putaran sebelumnya tidak mengurangi masalah, putaran dihentikan" : round > MAX_FIX_ROUNDS ? "batas putaran tercapai" : "tidak bisa diperbaiki otomatis"}, hasil dikirim dengan catatan`);
   if (unassigned.length && targets.length) emit(`${unassigned.length} masalah umum dicatat untuk pengguna (tidak terkait satu bab)`);
 }
 
