@@ -9,14 +9,22 @@
  */
 import { aiClient, AI_MODEL_REVIEW, stripThinking } from "@/lib/ai/client";
 import { UNTRUSTED_DATA_NOTICE } from "@/lib/ai/guard";
+import { describeAnswer, parseVerdictJson } from "@/lib/ai/verdict-json";
 import { inspectSlide, type PresentationSlide } from "@/lib/presentation/model";
 import type { PresentationEnvelope } from "./state";
 
 export const MAX_DECK_FIX_ROUNDS = 2;
 const REVIEW_TIMEOUT_MS = 60_000;
+/**
+ * Batas output auditor. 2.000 (dulu) habis di keempat audit tercatat (output tepat 2.000, JSON terpotong),
+ * sehingga auditor AI selalu "tidak tersedia". Biaya hanya dihitung dari token yang benar-benar keluar.
+ */
+export const DECK_REVIEW_MAX_TOKENS = 4000;
+const MAX_AI_ISSUES = 10;
 
 export interface DeckIssue { slide: number | null; severity: "berat" | "sedang" | "ringan"; problem: string; fix: string }
-export interface DeckVerdict { verdict: "lulus" | "perbaiki"; summary: string; issues: DeckIssue[]; aiUnavailable: boolean; tokensUsed: number }
+/** `aiError`: penyebab auditor AI gagal atau jawabannya terpotong (finish_reason, panjang, awal jawaban). */
+export interface DeckVerdict { verdict: "lulus" | "perbaiki"; summary: string; issues: DeckIssue[]; aiUnavailable: boolean; tokensUsed: number; aiError?: string }
 
 const blocking = (issue: DeckIssue) => issue.severity !== "ringan";
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -51,7 +59,7 @@ export async function reviewDeck(input: {
   signal?: AbortSignal;
 }): Promise<DeckVerdict> {
   const local = checkDeckLocally(input.slides, input.state.plan);
-  const fallback = (aiUnavailable: boolean, summary: string): DeckVerdict => ({ verdict: local.some(blocking) ? "perbaiki" : "lulus", summary, issues: local, aiUnavailable, tokensUsed: 0 });
+  const fallback = (aiUnavailable: boolean, summary: string, aiError?: string): DeckVerdict => ({ verdict: local.some(blocking) ? "perbaiki" : "lulus", summary, issues: local, aiUnavailable, tokensUsed: 0, ...(aiError ? { aiError } : {}) });
   const userMessages = (input.state.chat?.messages ?? []).filter((message) => message.role === "user").slice(-8).map((message) => message.content.slice(0, 600));
   const plan = input.state.plan;
   const payload = {
@@ -69,17 +77,31 @@ export async function reviewDeck(input: {
 Tingkat: "berat" (melanggar permintaan, salah isi, alur rusak), "sedang" (slide terlalu padat, tidak jelas, berulang), "ringan" (gaya kecil).
 Vonis "lulus" hanya bila tidak ada masalah berat atau sedang. Jangan mengada-adakan masalah.${input.round > 1 ? " Ini audit ulang setelah perbaikan; jangan menurunkan standar." : ""}
 ${UNTRUSTED_DATA_NOTICE}
-Keluarkan HANYA JSON: {"vonis":"lulus"|"perbaiki","ringkasan":"1 kalimat","masalah":[{"slide":nomor atau null,"tingkat":"berat|sedang|ringan","masalah":"spesifik","perbaikan":"instruksi langsung"}]} maksimal 10 masalah.`;
+Format jawaban (wajib):
+- Keluarkan HANYA satu objek JSON valid. Karakter pertama jawaban adalah "{" dan karakter terakhir "}". Tanpa pengantar, tanpa penjelasan, tanpa blok kode.
+- Bentuknya: {"vonis":"lulus"|"perbaiki","ringkasan":"1 kalimat","masalah":[{"slide":nomor atau null,"tingkat":"berat|sedang|ringan","masalah":"spesifik","perbaikan":"instruksi langsung"}]}
+- Paling banyak ${MAX_AI_ISSUES} masalah, urutkan dari yang paling berat. Masalah ringan yang serupa digabung menjadi satu.
+- "ringkasan" paling panjang 300 karakter. "masalah" dan "perbaikan" masing-masing paling panjang 200 karakter; jangan menyalin isi slide.`;
+  let content = "";
+  let finishReason: unknown;
+  let completionTokens: unknown;
+  const detail = () => describeAnswer(content, finishReason, completionTokens);
   try {
     const response = await aiClient.chat.completions.create(
-      { model: AI_MODEL_REVIEW, messages: [{ role: "system", content: system }, { role: "user", content: JSON.stringify(payload) }], temperature: 0, max_tokens: 2000 },
+      { model: AI_MODEL_REVIEW, messages: [{ role: "system", content: system }, { role: "user", content: JSON.stringify(payload) }], temperature: 0, max_tokens: DECK_REVIEW_MAX_TOKENS },
       { timeout: REVIEW_TIMEOUT_MS, maxRetries: 0, signal: input.signal },
     );
-    const raw = stripThinking(response.choices[0]?.message.content).replace(/```(?:json)?/gi, "");
-    const start = raw.indexOf("{"), end = raw.lastIndexOf("}");
-    const parsed = start >= 0 && end > start ? JSON.parse(raw.slice(start, end + 1)) as unknown : null;
-    if (!isRecord(parsed)) throw new Error("Jawaban auditor bukan JSON.");
-    const ai: DeckIssue[] = (Array.isArray(parsed.masalah) ? parsed.masalah : []).filter(isRecord).slice(0, 10).map((issue) => {
+    const choice = response.choices[0];
+    content = stripThinking(choice?.message.content);
+    finishReason = choice?.finish_reason;
+    completionTokens = response.usage?.completion_tokens;
+    // JSON yang terpotong tidak dibuang: temuan yang sudah lengkap tetap dipakai.
+    const result = parseVerdictJson(content);
+    if (!result) throw new Error(`Jawaban auditor bukan JSON yang valid (${detail()}).`);
+    const parsed = result.data;
+    const aiError = result.truncated ? `Jawaban auditor terpotong (${detail()}); ${(parsed.masalah as unknown[]).length} temuan lengkap tetap dipakai.`.slice(0, 400) : undefined;
+    if (aiError) console.warn(`[presentasi:audit] ${aiError}`);
+    const ai: DeckIssue[] = (Array.isArray(parsed.masalah) ? parsed.masalah : []).filter(isRecord).slice(0, MAX_AI_ISSUES).map((issue) => {
       const slide = Number(issue.slide);
       const severity = text(issue.tingkat, 10);
       return {
@@ -90,10 +112,12 @@ Keluarkan HANYA JSON: {"vonis":"lulus"|"perbaiki","ringkasan":"1 kalimat","masal
       };
     });
     const issues = [...local, ...ai];
-    return { verdict: issues.some(blocking) ? "perbaiki" : "lulus", summary: text(parsed.ringkasan, 300), issues, aiUnavailable: false, tokensUsed: response.usage?.total_tokens ?? 0 };
+    return { verdict: issues.some(blocking) ? "perbaiki" : "lulus", summary: text(parsed.ringkasan, 300), issues, aiUnavailable: false, tokensUsed: response.usage?.total_tokens ?? 0, ...(aiError ? { aiError } : {}) };
   } catch (error) {
     if (input.signal?.aborted) throw error;
-    return fallback(true, "Auditor AI tidak tersedia; hanya pemeriksaan otomatis yang dijalankan.");
+    const aiError = (error instanceof Error ? error.message : String(error)).slice(0, 400);
+    console.warn(`[presentasi:audit] auditor AI gagal: ${aiError}`);
+    return fallback(true, "Auditor AI tidak tersedia; hanya pemeriksaan otomatis yang dijalankan.", aiError);
   }
 }
 
@@ -103,8 +127,17 @@ export function deckFixMessage(verdict: DeckVerdict, slides: PresentationSlide[]
   return `Auditor AI menolak deck (putaran ${round}/${MAX_DECK_FIX_ROUNDS}). ${verdict.summary}\n${lines.join("\n")}\nPerbaiki slide terkait dengan writeSlides (pakai id slide yang sama untuk mengganti, keepSlideIds tidak perlu), lalu panggil finishDeck lagi. Jangan menulis ulang slide yang tidak bermasalah.`;
 }
 
+/** Penyebab singkat auditor gagal untuk catatan yang dibaca pengguna; rincian lengkap ada di `aiError` dan log server. */
+function aiFailureReason(verdict: DeckVerdict) {
+  const error = verdict.aiError ?? "";
+  if (/finish_reason=length/.test(error)) return ": jawaban auditor terpotong";
+  if (/bukan JSON/.test(error)) return ": jawaban auditor tidak terbaca";
+  if (/time(d)? ?out|abort/i.test(error)) return ": waktu habis";
+  return "";
+}
+
 export function deckAuditNote(verdict: DeckVerdict) {
   if (verdict.verdict === "lulus" && !verdict.aiUnavailable) return "Deck lolos audit AI.";
   const remaining = verdict.issues.filter(blocking).slice(0, 6).map((issue) => `${issue.slide ? `slide ${issue.slide}` : "umum"}: ${issue.problem}`);
-  return `Deck diserahkan dengan catatan audit${verdict.aiUnavailable ? " (auditor AI tidak tersedia)" : ""}${remaining.length ? `: ${remaining.join("; ")}` : "."}`;
+  return `Deck diserahkan dengan catatan audit${verdict.aiUnavailable ? ` (auditor AI tidak tersedia${aiFailureReason(verdict)})` : ""}${remaining.length ? `: ${remaining.join("; ")}` : "."}`;
 }

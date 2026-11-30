@@ -84,6 +84,7 @@ Terakhir diperbarui: 2026-11-29
 | K28 | Ilustrasi Laporan | **Tidak dibuat otomatis** (gpt-image-2 $1 per gambar, setara seluruh teks laporan). Placeholder tetap; gambar dibuat bila pengguna meminta lewat asisten Laporan (bagian 30). | Disetujui 2026-11-29 |
 | K29 | Penyedia gambar | Konfigurasi gambar dipisah dari teks (`AI_IMAGE_BASE_URL`, `AI_IMAGE_API_KEY`, `AI_MODEL_IMAGE`; env diisi pemilik). Mutu dreamshaper-8-lcm (gratis di z0ne) diuji dulu oleh pemilik sebelum dipakai. | Disetujui 2026-11-29 |
 | K30 | Batas output bab | Bab Laporan mode lengkap 8.000 → 16.000 token, turun otomatis ke 8.000 bila provider menolak (bagian 30). | Disetujui 2026-11-29 |
+| K31 | Batas output Presentasi & Diagram | Auditor Presentasi 2.000 → 4.000 token + JSON terpotong diselamatkan; spec UML 2.800 → 6.000; spec diagram konsep 1.800 → 4.000. Tujuannya mengurangi panggilan perbaikan/cadangan, bukan mengurangi mutu (bagian 31). | Disetujui 2026-11-30 |
 
 ## 4. Rancangan ringkas per fitur
 
@@ -1221,7 +1222,7 @@ Disetujui pemilik (usulan 1–3). Hanya `src/lib/report/final-review.ts` dan tes
   memastikan penyebab 8.000 token output.
 - Status: SELESAI, commit `3891d6c`, deploy hijau (2026-11-29).
 
-## 30. Hemat gambar AI dan batas output bab (2026-11-29, belum di-commit, branch `perf/gambar-dan-bab-hemat`)
+## 30. Hemat gambar AI dan batas output bab (2026-11-29, SELESAI, commit `41960be`, deploy hijau)
 
 **Data (ai_usage 30 hari + log MindAku akun web, 2026-11-29):**
 - Tarif MindAku menurut daftar harga: claude-sonnet-5 input/output/baca cache $0,70, tulis cache $4,00 per 1 juta;
@@ -1254,6 +1255,7 @@ Disetujui pemilik (usulan 1–3). Hanya `src/lib/report/final-review.ts` dan tes
   (urutan fallback 16.000 → 8.000). Tanpa API sungguhan. `tsc` bersih, eslint bersih, 378/378 tes lulus.
 - Catatan: perkiraan biaya rupiah di panel admin (`ai-cost.ts`) tetap memakai harga gambar dari konfigurasi admin,
   jadi gambar dari penyedia gratis tetap terhitung berbayar di perkiraan sampai harga di panel diubah.
+- Status: SELESAI, commit `41960be`, merge ke `main`, deploy hijau (2026-11-29).
 
 **Belum dikerjakan (perlu keputusan/uji pemilik):**
 - Uji mutu dreamshaper-8-lcm di Studio z0ne. Bila layak: isi env gambar; prompt gambar Presentasi masih berbahasa
@@ -1261,3 +1263,49 @@ Disetujui pemilik (usulan 1–3). Hanya `src/lib/report/final-review.ts` dan tes
 - Rancangan: bahan/referensi bab dibuat sama untuk semua bab agar awal prompt bab terbaca dari cache (bab kedua dst.
   tidak menulis ulang ±20 ribu token). Belum diusulkan rinci; ada risiko mutu karena bahan tidak lagi dipilih per bab.
 - Cek pencatatan biaya Diagram/UML.
+
+## 31. Batas output Presentasi dan Diagram (2026-11-30, belum di-commit, branch `perf/presentasi-uml-hemat`)
+
+**Data (ai_usage + log MindAku akun web, 2026-11-29):**
+- Auditor Presentasi (`presentasi:audit`): keempat panggilan tercatat berhenti tepat di output 2.000 token. JSON vonis
+  terpotong lalu dibuang, sehingga setiap deck berakhir "auditor AI tidak tersedia" (token tetap dibayar, hasil tidak
+  dipakai).
+- Diagram UML: dua panggilan pembuatan spec berhenti tepat di 2.800 token; diagram konsep satu panggilan berhenti tepat
+  di 1.800. JSON terpotong memicu panggilan perbaikan (UML) atau jatuh ke model cepat/diagram cadangan (konsep).
+- Agent chat Presentasi sudah memakai prompt stabil untuk cache (bagian 26). Efeknya belum terbukti karena belum ada run
+  Presentasi sejak itu (semua baris `agent:presentasi` cache 0).
+
+**Perubahan (K31):**
+1. `src/lib/ai/verdict-json.ts` (baru): `parseVerdictJson` dan `describeAnswer` dipindah dari `final-review.ts` agar
+   dipakai bersama tanpa memuat modul Laporan. `final-review.ts` mengimpor dan tetap mengekspor `parseVerdictJson`
+   (perilaku Laporan tidak berubah).
+2. `deck-review.ts`: `DECK_REVIEW_MAX_TOKENS` 4.000; JSON terpotong diselamatkan (temuan lengkap tetap dipakai);
+   prompt memakai format wajib yang sama dengan auditor Laporan (maks. 10 masalah, ringkasan ≤300, masalah/perbaikan
+   ≤200 karakter). Penyebab gagal/terpotong (finish_reason, token output, panjang, awal jawaban) disimpan di
+   `DeckVerdict.aiError` dan `console.warn` `[presentasi:audit]`. Catatan untuk pengguna hanya menyebut alasan singkat
+   ("jawaban auditor terpotong", "tidak terbaca", "waktu habis"), tanpa rincian teknis.
+3. `pipeline.ts`: `UML_SPEC_MAX_TOKENS` 6.000 untuk pembuatan spec. Klarifikasi 900 dan perbaikan 2.000 tetap.
+   Batas waktu model utama 55 dtk tetap berlaku, jadi spec yang sangat panjang tetap bisa jatuh ke model cepat.
+4. `render-concept.ts`: `CONCEPT_MAX_TOKENS` 4.000.
+- Biaya: provider menagih token yang benar-benar keluar, bukan `max_tokens`; kenaikan batas hanya menambah biaya bila
+  jawaban memang lebih panjang, dan sebagai gantinya menghapus panggilan perbaikan/cadangan.
+- Tes: `scripts/presentasi-uml-cost.test.ts` (6 tes: batas 4.000/6.000/4.000, JSON auditor terpotong diselamatkan,
+  penyebab gagal tercatat, temuan >10 dipangkas); loader `final-review.test.ts` dan `report-audit-cost.test.ts`
+  ditambah modul `verdict-json`. Tanpa API sungguhan. `tsc` bersih, eslint bersih, 384/384 tes lulus.
+
+**Hasil uji Laporan setelah bagian 30 (pemilik, 2026-11-30, 20 baris `report-step` 12:37–12:54 UTC):**
+- 8 penulisan bab: output 5.600–6.300 token, tidak ada yang mentok 8.000, tidak ada lanjutan → K30 berjalan.
+- 2 panggilan auditor akhir (input 41–48 ribu) output **tepat 8.000** → kemungkinan masih terpotong; perlu baris log job
+  "Jawaban auditor terpotong (finish_reason=…)" untuk memastikan.
+- 10 panggilan putaran perbaikan (input 16–62 ribu). Dua pasang output identik antar-putaran (9.698 dan 6.741 token)
+  → putaran kedua tampaknya menulis ulang bab yang sama tanpa perubahan. Catatan audit: 44 penanda `[ISI DATA]` di bab
+  Metode "padahal datanya ada di bahan".
+- Cache baca 0 di semua baris; tulis cache = seluruh input (±728 ribu token). Biaya 20 baris ini ±$2,9 (harga daftar
+  $4/1 juta) s.d. ±$4,7 (tarif tertagih $6,40); output hanya ±$0,09. Putaran perbaikan ±53% dari total.
+- DOCX: 5 gambar belum tersedia (Arsitektur, ERD, Activity Diagram, …). Diagram Laporan memakai
+  `generateConceptForReport`/`generateUmlForReport`, jalur yang sama dengan batas 1.800/2.800 yang dinaikkan di sini;
+  penyebab pastinya perlu baris log job "Diagram … tidak jadi dibuat: …".
+
+**Perlu dicek setelah deploy:** satu deck uji Presentasi lalu
+`SELECT run_id, step, operation, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, created_at FROM ai_usage WHERE operation LIKE '%presentasi%' AND created_at > '2026-11-30' ORDER BY created_at;`
+(cache terbaca di langkah 2 dst., output audit < 4.000, catatan deck tidak lagi "auditor AI tidak tersedia").

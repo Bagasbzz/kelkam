@@ -31,6 +31,12 @@ import { UNTRUSTED_DATA_NOTICE, wrapUntrusted } from "@/lib/ai/guard";
 // LiteSpeed/Passenger di hosting memutus request di ~120 s → total budget route harus di bawah itu.
 export const ROUTE_BUDGET_MS = 95_000;
 const MIN_STEP_MS = 15_000;
+/**
+ * Batas output pembuatan spec diagram. 2.800 (dulu) terpotong di diagram besar (log 29/11: dua panggilan
+ * berhenti tepat 2.800), lalu JSON rusak memicu panggilan perbaikan. Biaya hanya dari token yang keluar;
+ * batas waktu panggilan (55 dtk) tetap berlaku. Klarifikasi (900) dan perbaikan (2.000) tidak diubah.
+ */
+export const UML_SPEC_MAX_TOKENS = 6000;
 
 export type { DiagramType } from "@/lib/types/diagram";
 type GenerationMode = "direct" | "clarify";
@@ -856,7 +862,7 @@ export async function runUmlPipeline(body: GenerateUmlRequest, emit: Emit, budge
         model,
         messages,
         temperature: repairSpec ? 0.08 : askFirst ? 0.18 : 0.1,
-        max_tokens: repairSpec ? 2000 : askFirst ? 900 : 2800,
+        max_tokens: repairSpec ? 2000 : askFirst ? 900 : UML_SPEC_MAX_TOKENS,
       };
       emit({
         type: "status",

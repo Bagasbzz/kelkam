@@ -6,6 +6,7 @@ import ts from "typescript";
 import * as intent from "../src/lib/report/report-intent.ts";
 import * as figures from "../src/lib/report/figure-placeholders.ts";
 import * as guard from "../src/lib/ai/guard.ts";
+import * as verdictJson from "../src/lib/ai/verdict-json.ts";
 import type * as Report from "../src/lib/report/generate-report.ts";
 import type * as Review from "../src/lib/report/final-review.ts";
 
@@ -137,7 +138,7 @@ test("auditor akhir diberi ruang output 8.000 agar JSON vonis tidak terpotong", 
       maxTokens = request.max_tokens;
       return { choices: [{ message: { content: '{"vonis":"lulus","ringkasan":"Rapi.","masalah":[]}' } }] };
     } } } } },
-    "@/lib/ai/guard": guard, "@/lib/report/generate-report": report, "@/lib/report/report-intent": intent,
+    "@/lib/ai/guard": guard, "@/lib/ai/verdict-json": verdictJson, "@/lib/report/generate-report": report, "@/lib/report/report-intent": intent,
   });
   const verdict = await review.reviewReport(project, { chapters: [{ title: "Pendahuluan", content: clean, placeholder: false }], round: 1, localIssues: [] });
   assert.equal(verdict.aiUnavailable, false);
@@ -152,7 +153,7 @@ function reviewWithAnswer(choice: Choice, completionTokens = 8000) {
       prompts.push(request.messages[0].content);
       return { usage: { total_tokens: 40_000, completion_tokens: completionTokens }, choices: [choice] };
     } } } } },
-    "@/lib/ai/guard": guard, "@/lib/report/generate-report": report, "@/lib/report/report-intent": intent,
+    "@/lib/ai/guard": guard, "@/lib/ai/verdict-json": verdictJson, "@/lib/report/generate-report": report, "@/lib/report/report-intent": intent,
   });
   const events: string[] = [];
   const run = () => review.reviewReport(project, { chapters: [{ title: "Pendahuluan", content: clean, placeholder: false }, { title: "Metode", content: clean.replace("Pendahuluan", "Metode"), placeholder: false }], round: 1, localIssues: [], onEvent: (message) => events.push(message) });

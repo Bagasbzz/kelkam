@@ -28,6 +28,13 @@ export interface ConceptSpec {
 /** Tipe diagram yang dirender di sini (selain UML engine). */
 export const CONCEPT_TYPES = new Set(["class", "erd", "arsitektur", "architecture", "concept", "konsep", "peta-konsep", "kerangka", "skema", "komponen", "struktur", "hierarki", "mindmap"]);
 
+/**
+ * Batas output spec diagram konsep. 1.800 (dulu) habis di log 29/11 (output tepat 1.800, kemungkinan ikut
+ * terpakai "thinking" tersembunyi), lalu JSON terpotong jatuh ke model cepat atau diagram cadangan.
+ * Biaya hanya dari token yang keluar.
+ */
+export const CONCEPT_MAX_TOKENS = 4000;
+
 export function isConceptDiagramType(type: string) {
   const t = (type || "").toLowerCase().trim();
   if (CONCEPT_TYPES.has(t)) return true;
@@ -236,7 +243,7 @@ Aturan: 3-8 groups; tiap group 2-6 items singkat (≤6 kata); label ≤5 kata; r
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const base = { model, messages: [{ role: "system" as const, content: system }, { role: "user" as const, content: user }], temperature: 0.2, max_tokens: 1800 };
+      const base = { model, messages: [{ role: "system" as const, content: system }, { role: "user" as const, content: user }], temperature: 0.2, max_tokens: CONCEPT_MAX_TOKENS };
       let res;
       try {
         res = await aiClient.chat.completions.create({ ...base, reasoning_effort: "low", response_format: { type: "json_object" } }, { signal: controller.signal, maxRetries: 0, timeout: 90_000 });

@@ -5,6 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import * as intent from "../src/lib/report/report-intent.ts";
 import * as figures from "../src/lib/report/figure-placeholders.ts";
+import * as verdictJson from "../src/lib/ai/verdict-json.ts";
 import type * as Report from "../src/lib/report/generate-report.ts";
 import type * as Review from "../src/lib/report/final-review.ts";
 
@@ -36,6 +37,7 @@ function reviewWith(create: (request: { messages: Array<{ content: string }> }) 
       stripThinking: (value: string) => value || "",
     },
     "@/lib/ai/guard": guard,
+    "@/lib/ai/verdict-json": verdictJson,
     "@/lib/report/generate-report": report,
     "@/lib/report/report-intent": intent,
   });
