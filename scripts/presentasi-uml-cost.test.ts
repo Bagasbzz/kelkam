@@ -119,10 +119,11 @@ test("auditor Presentasi: JSON utuh dalam blok kode tetap terbaca, temuan lebih 
   assert.equal(verdict.aiError, undefined);
 });
 
-test("pembuatan spec UML diberi batas output 6.000; klarifikasi 900 dan perbaikan 2.000 tetap", () => {
+test("pembuatan dan perbaikan spec UML diberi batas output 6.000; klarifikasi 900 tetap", () => {
   assert.equal(UML_SPEC_MAX_TOKENS, 6000);
   const source = readFileSync(new URL("../src/lib/uml/pipeline.ts", import.meta.url), "utf8");
-  assert.match(source, /max_tokens: repairSpec \? 2000 : askFirst \? 900 : UML_SPEC_MAX_TOKENS,/);
+  // Perbaikan menulis ulang seluruh spec; batas 2.000 (dulu) membuat spec besar pasti terpotong (U1).
+  assert.match(source, /max_tokens: askFirst \? 900 : UML_SPEC_MAX_TOKENS,/);
   assert.doesNotMatch(source, /: 2800/);
 });
 

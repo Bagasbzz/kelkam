@@ -30,7 +30,8 @@ export async function POST(req: Request) {
   const wantsStream = new URL(req.url).searchParams.get("stream") === "1";
 
   if (!wantsStream) {
-    const result = await runUmlPipeline(body, () => {}, ROUTE_BUDGET_MS).catch(errorToResult);
+    // gate.run → pemakaian tercatat di ai_usage dengan operasi "generate-uml" (dulu "authenticated-request").
+    const result = await gate.run(() => runUmlPipeline(body, () => {}, ROUTE_BUDGET_MS)).catch(errorToResult);
     return NextResponse.json(result.payload, { status: result.status });
   }
 
@@ -46,7 +47,7 @@ export async function POST(req: Request) {
       // Heartbeat agar LiteSpeed/Passenger tidak menganggap koneksi idle selama model masih "berpikir".
       const heartbeat = setInterval(() => write({ type: "status", phase: "heartbeat", text: "" }), 5000);
       try {
-        const result = await runUmlPipeline(body, write, ROUTE_BUDGET_MS).catch(errorToResult);
+        const result = await gate.run(() => runUmlPipeline(body, write, ROUTE_BUDGET_MS)).catch(errorToResult);
         write({ type: "result", status: result.status, payload: result.payload });
       } finally {
         clearInterval(heartbeat);

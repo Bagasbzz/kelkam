@@ -46,6 +46,10 @@ interface UmlApiPayload {
   success?: boolean;
   needsClarification?: boolean;
   error?: string;
+  /** Jenis kegagalan dari server (truncated, timeout, quality, provider-busy, ...). */
+  errorCode?: string;
+  /** Daftar masalah validasi dalam bahasa biasa (diagram tidak lolos pemeriksaan). */
+  problems?: unknown;
   clarification?: string;
   clarificationQuestions?: string[];
   qualityNotes?: string[];
@@ -103,6 +107,10 @@ const isLegacyReportDiagram = (value: unknown): value is LegacyReportDiagram => 
 const stringList = (value: unknown) => (
   Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0) : []
 );
+
+/** Batas gambar referensi, sama dengan /api/ai/analyze-uml-image. */
+const REFERENCE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+const REFERENCE_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 
 async function readUmlApiPayload(response: Response): Promise<UmlApiPayload> {
   const raw = await response.text();
@@ -298,6 +306,8 @@ export default function UMLBuilder() {
   const [aiElapsed, setAiElapsed] = useState(0);
   const [aiPartialCount, setAiPartialCount] = useState(0);
   const [aiError, setAiError] = useState('');
+  /** Rincian penyebab gagal (masalah validasi dalam bahasa biasa), tampil di bawah pesan error. */
+  const [aiProblems, setAiProblems] = useState<string[]>([]);
   const [aiWarnings, setAiWarnings] = useState<string[]>([]);
   const [isGeneratingAI, setIsGeneratingAI] = useState(false);
   const [isAnalyzingImage, setIsAnalyzingImage] = useState(false);
@@ -354,6 +364,7 @@ export default function UMLBuilder() {
     setAiClarificationAnswers([]);
     setAiStatusText('');
     setAiError('');
+    setAiProblems([]);
     setAiWarnings([]);
     setUmlReferenceImage(null);
   }, []);
@@ -382,6 +393,7 @@ export default function UMLBuilder() {
     setIsGeneratingAI(true);
     setAiWarnings([]);
     setAiError('');
+    setAiProblems([]);
     setAiPartialCount(0);
     setAiStatusText(aiMode === 'clarify' && aiClarificationQuestions.length === 0 ? 'Menghubungi AI untuk menyusun pertanyaan…' : 'Menghubungi AI…');
     showToast('AI sedang menyusun diagram...');
@@ -454,7 +466,8 @@ export default function UMLBuilder() {
       if (!resOk && !data.needsClarification) {
         restoreSnapshot();
         setAiError(data.error || `Gagal menghubungi AI (HTTP ${resStatus}).`);
-        showToast(data.error || `Gagal menghubungi AI (${resStatus}).`);
+        setAiProblems(stringList(data.problems));
+        showToast(data.errorCode === 'quality' ? 'Diagram belum lolos pemeriksaan. Lihat rincian masalah.' : (data.error || `Gagal menghubungi AI (${resStatus}).`));
         return;
       }
       if (data.needsClarification) {
@@ -466,6 +479,7 @@ export default function UMLBuilder() {
         setAiClarificationQuestions(nextQuestions);
         setAiClarificationAnswers((prev) => nextQuestions.map((_question: string, index: number) => prev[index] || ''));
         setAiWarnings(stringList(data.validation?.warnings));
+        setAiProblems(stringList(data.problems));
         showToast('AI butuh detail tambahan dulu.');
         return;
       }
@@ -485,8 +499,8 @@ export default function UMLBuilder() {
         const renderValidation = validateDiagramData(generatedNodes, nextEdges, dt);
         if (!renderValidation.ok) {
           restoreSnapshot();
-          setAiWarnings(renderValidation.errors);
-          setAiClarification('Hasil AI belum lolos pemeriksaan relasi. Lengkapi kebutuhan lalu coba lagi.');
+          setAiError('Hasil AI belum lolos pemeriksaan relasi di editor. Ubah permintaan sesuai rincian masalah lalu coba lagi.');
+          setAiProblems(renderValidation.errors);
           showToast('Diagram ditahan karena relasinya belum valid.');
           return;
         }
@@ -504,6 +518,7 @@ export default function UMLBuilder() {
       } else {
         restoreSnapshot();
         setAiError(data.error || 'AI tidak mengembalikan diagram. Coba perjelas kebutuhan atau ulangi.');
+        setAiProblems(stringList(data.problems));
         showToast(data.error || 'Gagal membuat diagram.');
       }
     } catch (error) {
@@ -525,15 +540,20 @@ export default function UMLBuilder() {
 
   const handleAnalyzeReferenceImage = useCallback(async () => {
     if (!umlReferenceImage) return;
-    if (!umlReferenceImage.type.startsWith('image/')) {
-      showToast('File referensi harus berupa gambar.');
+    // Sama dengan batas server (/api/ai/analyze-uml-image): PNG/JPEG/WebP, maksimal 5 MB.
+    if (!REFERENCE_IMAGE_TYPES.includes(umlReferenceImage.type)) {
+      setAiError('Gambar referensi harus PNG, JPEG, atau WebP.');
+      showToast('Gambar referensi harus PNG, JPEG, atau WebP.');
       return;
     }
-    if (umlReferenceImage.size > 8 * 1024 * 1024) {
-      showToast('Ukuran gambar maksimal 8 MB.');
+    if (umlReferenceImage.size > REFERENCE_IMAGE_MAX_BYTES) {
+      setAiError('Ukuran gambar referensi maksimal 5 MB. Perkecil atau potong gambarnya.');
+      showToast('Ukuran gambar maksimal 5 MB.');
       return;
     }
     setIsAnalyzingImage(true);
+    setAiError('');
+    setAiProblems([]);
     setAiClarification('');
     setAiClarificationQuestions([]);
     setAiClarificationAnswers([]);
@@ -553,8 +573,10 @@ export default function UMLBuilder() {
       const data = await readUmlApiPayload(res);
       const analysisData = data.data;
       if (!res.ok || !data.success || !analysisData) {
-        setAiClarification(data.error || 'Gagal membaca diagram gambar. Coba gambar yang lebih jelas.');
-        showToast(data.error || 'Gagal membaca gambar UML.');
+        setAiError(data.error || `Gagal membaca gambar diagram (HTTP ${res.status}). Coba gambar yang lebih jelas.`);
+        setAiProblems(stringList(data.problems));
+        if (data.analysisSummary) setAiClarification(`Isi gambar yang terbaca: ${data.analysisSummary}`);
+        showToast('Gagal membaca gambar diagram. Lihat rincian di panel AI.');
         return;
       }
 
@@ -563,8 +585,8 @@ export default function UMLBuilder() {
       const nextEdges = normalizeApiEdges(analysisData.edges);
       const referenceValidation = validateDiagramData(parsedNodes, nextEdges, diagramType);
       if (!referenceValidation.ok) {
-        setAiWarnings(referenceValidation.errors);
-        setAiClarification('Struktur hasil pembacaan gambar belum valid. Gunakan gambar yang lebih jelas atau tambahkan deskripsi.');
+        setAiError('Struktur hasil pembacaan gambar belum valid. Gunakan gambar yang lebih jelas atau tambahkan deskripsi.');
+        setAiProblems(referenceValidation.errors);
         showToast('Hasil gambar ditahan karena relasinya belum valid.');
         return;
       }
@@ -580,7 +602,8 @@ export default function UMLBuilder() {
         ...referenceValidation.warnings,
       ])));
       showToast('Diagram referensi berhasil diubah ke versi KeluhKampus.');
-    } catch {
+    } catch (error) {
+      setAiError(error instanceof Error && error.message ? `Gangguan koneksi saat mengirim gambar: ${error.message}` : 'Terjadi gangguan saat menganalisis gambar diagram.');
       showToast('Terjadi gangguan saat menganalisis gambar UML.');
     } finally {
       setAiStatusText('');
@@ -889,6 +912,7 @@ export default function UMLBuilder() {
     setSelectedNodeId(null);
     setAiWarnings([]);
     setAiError('');
+    setAiProblems([]);
     setDiagramMeta((prev) => ({ ...prev, title: undefined, lanes: Array.from(new Set(targetNodes.map((node) => node.lane).filter(Boolean))) as string[], laneWidth: undefined }));
   }, [diagramType, edges, nodes, projects]);
   switchDiagramRef.current = handleSwitchDiagram;
@@ -1977,6 +2001,11 @@ export default function UMLBuilder() {
                   marginBottom: '1rem'
                 }}>
                   {aiError}
+                  {aiProblems.length > 0 && (
+                    <ul style={{ margin: '8px 0 0', paddingLeft: '18px', fontWeight: 500 }}>
+                      {aiProblems.map((problem) => <li key={problem}>{problem}</li>)}
+                    </ul>
+                  )}
                 </div>
               )}
 
@@ -2043,12 +2072,12 @@ export default function UMLBuilder() {
                   <Upload size={16} /> Upload diagram referensi
                 </label>
                 <div style={{ fontSize: '0.78rem', color: '#64748b', lineHeight: 1.5, marginBottom: '10px' }}>
-                  Upload screenshot activity, flowchart, use case, atau sequence yang sudah ada. AI akan baca struktur, deteksi bagian yang kurang rapi, lalu bangun ulang versi KeluhKampus.
+                  Upload screenshot activity, flowchart, use case, atau sequence yang sudah ada (PNG, JPEG, atau WebP, maksimal 5 MB). AI akan baca struktur, deteksi bagian yang kurang rapi, lalu bangun ulang versi KeluhKampus.
                 </div>
                 <input
                   id="uml-reference-image"
                   type="file"
-                  accept="image/*"
+                  accept="image/png,image/jpeg,image/webp"
                   aria-label="Pilih gambar diagram referensi"
                   onChange={(e) => setUmlReferenceImage(e.target.files?.[0] || null)}
                   style={{ width: '100%', marginBottom: '10px' }}

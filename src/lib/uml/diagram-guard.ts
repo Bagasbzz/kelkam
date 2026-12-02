@@ -22,22 +22,61 @@ import {
   USECASE_GAP,
   USECASE_TOP_Y,
 } from "./theme";
+import { UML_LIMITS, overLimitMessage } from "./limits";
 
 export type SupportedDiagramType = DiagramType;
 
-/** Tipe yang disebut eksplisit di prompt menang atas dropdown, supaya "buat use case ..." tidak jadi flowchart. */
+/** Frasa jelas (selalu bersama kata "diagram", kecuali singkatan baku) per tipe. */
+const STRONG_TYPE_PHRASES: [SupportedDiagramType, RegExp][] = [
+  ["class", /\bclass\s+diagram\b|\bdiagram\s+(?:class|kelas)\b/g],
+  ["state", /\bstate(?:\s*machine)?\s+diagram\b|\bstatechart\b|\bstate\s+machine\b|\bdiagram\s+(?:state|keadaan)\b/g],
+  ["erd", /\berd\b|\bentity[\s-]relationship\b|\bdiagram\s+(?:relasi\s+entitas|entitas\s+relasi)\b/g],
+  ["component", /\bcomponent\s+diagram\b|\bdiagram\s+(?:komponen|component)\b/g],
+  ["deployment", /\bdeployment\s+diagram\b|\bdiagram\s+(?:deployment|penyebaran)\b/g],
+  ["usecase", /\buse[\s-]?case\s+diagram\b|\bdiagram\s+use[\s-]?case\b/g],
+  ["sequence", /\bsequence\s+diagram\b|\bdiagram\s+(?:sequence|sekuens(?:ial)?|urutan)\b/g],
+  ["activity", /\bactivity\s+diagram\b|\bdiagram\s+(?:activity|aktivitas)\b|\bswimlane\b/g],
+  ["flowchart", /\bflow\s?chart\b|\bdiagram\s+(?:alir|alur)\b/g],
+];
+
+/** Sebutan singkat yang hampir selalu berarti tipe diagram (dipakai hanya bila tidak ada frasa jelas). */
+const WEAK_TYPE_PHRASES: [SupportedDiagramType, RegExp][] = [
+  ["usecase", /\buse[\s-]?case\b/g],
+  ["sequence", /\bsequence\b|\bsekuensial\b/g],
+  ["activity", /\bactivity\b/g],
+];
+
+/** Baris yang tampak seperti kode program (tidak ikut ditebak: `class`, `state`, `component` umum di kode). */
+const CODE_LINE = /[{};]\s*$|=>|^\s*(?:\/\/|\/\*|import\b|export\b|const\b|let\b|var\b|function\b|def\b|public\b|private\b|protected\b|return\b|package\b|namespace\b|using\b|#include\b|<\?php|<\/?[a-z][\w-]*[\s>])/i;
+
+/** Hapus blok kode (```...```) dan baris yang tampak seperti kode supaya hanya kalimat pengguna yang ditebak. */
+export function stripCodeForTypeGuess(prompt: string) {
+  return prompt
+    .replace(/```[\s\S]*?(?:```|$)/g, " ")
+    .split(/\r?\n/)
+    .filter((line) => !CODE_LINE.test(line))
+    .join("\n");
+}
+
+function firstMention(text: string, phrases: [SupportedDiagramType, RegExp][]) {
+  let best: { type: SupportedDiagramType; index: number } | null = null;
+  for (const [type, re] of phrases) {
+    re.lastIndex = 0;
+    const match = re.exec(text);
+    if (match && (!best || match.index < best.index)) best = { type, index: match.index };
+  }
+  return best?.type ?? null;
+}
+
+/**
+ * Tipe yang disebut eksplisit di prompt menang atas dropdown, supaya "buat use case ..." tidak jadi flowchart.
+ * Hanya frasa jelas yang dihitung ("component diagram", "diagram komponen"), bukan kata lepas seperti "state"
+ * atau "component". Bila dua tipe disebut, yang pertama muncul di kalimat yang dipakai
+ * ("activity diagram dari use case login" → activity). Kode yang ditempel tidak ikut ditebak.
+ */
 export function inferDiagramTypeFromPrompt(prompt: string): SupportedDiagramType | null {
-  const p = prompt.toLowerCase();
-  if (/\bclass\s+diagram\b|diagram\s+(class|kelas)\b/.test(p)) return "class";
-  if (/\bstate\b|diagram keadaan/.test(p)) return "state";
-  if (/\berd\b|entity.relationship/.test(p)) return "erd";
-  if (/\bcomponent\b|diagram komponen/.test(p)) return "component";
-  if (/\bdeployment\b|diagram penyebaran/.test(p)) return "deployment";
-  if (/\buse\s?-?case\b|\busecase\b/.test(p)) return "usecase";
-  if (/\bsequence\b|\bsekuens(ial)?\b|diagram urutan/.test(p)) return "sequence";
-  if (/\bactivity\b|\baktivitas\b|swimlane/.test(p)) return "activity";
-  if (/\bflowchart\b|\bflow\s?chart\b|diagram alir/.test(p)) return "flowchart";
-  return null;
+  const text = stripCodeForTypeGuess(prompt).toLowerCase();
+  return firstMention(text, STRONG_TYPE_PHRASES) ?? firstMention(text, WEAK_TYPE_PHRASES);
 }
 
 export interface CompactStepLike {
@@ -143,8 +182,8 @@ export function validateSpec(spec: CompactSpecLike, diagramType: SupportedDiagra
     const usecases = spec.usecases || [];
     if (actors.length < 1) errors.push("Diagram use case wajib punya minimal satu aktor.");
     if (usecases.length < 1) errors.push("Diagram use case wajib punya minimal satu use case.");
-    if (actors.length > 6) errors.push("Diagram use case maksimal enam aktor agar tetap terbaca.");
-    if (usecases.length > 10) errors.push("Diagram use case maksimal sepuluh use case agar tetap terbaca.");
+    if (actors.length > UML_LIMITS.actors) errors.push(overLimitMessage("Aktor", actors.length, UML_LIMITS.actors));
+    if (usecases.length > UML_LIMITS.usecases) errors.push(overLimitMessage("Use case", usecases.length, UML_LIMITS.usecases));
 
     const duplicateActorIds = findDuplicates(actors.map((actor) => actor.id));
     const duplicateUsecaseIds = findDuplicates(usecases.map((usecase) => usecase.id));
@@ -188,9 +227,8 @@ export function validateSpec(spec: CompactSpecLike, diagramType: SupportedDiagra
     const participants = spec.participants || [];
     const messages = spec.messages || [];
     if (participants.length < 2) errors.push("Sequence diagram wajib punya minimal dua participant.");
-    if (participants.length > 6) errors.push("Sequence diagram maksimal enam participant agar tetap rapi.");
     if (messages.length < 4) errors.push("Sequence diagram wajib punya minimal empat message agar interaksi utamanya utuh.");
-    if (messages.length > 12) errors.push("Sequence diagram maksimal dua belas message agar tetap terbaca.");
+    // Batas jumlah participant/pesan diperiksa di sequenceSpecErrors (di bawah) agar tidak tercatat dua kali.
 
     const duplicateParticipantIds = findDuplicates(participants.map((participant) => participant.id));
     if (duplicateParticipantIds.length) {
@@ -237,7 +275,8 @@ export function validateSpec(spec: CompactSpecLike, diagramType: SupportedDiagra
   const ends = steps.filter((step) => step.type === "end");
 
   if (steps.length < 4) errors.push("Diagram alur terlalu pendek. Minimal empat langkah.");
-  if (steps.length > 18) errors.push("Diagram alur terlalu panjang. Pecah menjadi beberapa diagram agar tetap terbaca.");
+  if (steps.length > UML_LIMITS.flowSteps) errors.push(overLimitMessage("Langkah diagram alur", steps.length, UML_LIMITS.flowSteps));
+  if ((spec.lanes?.length ?? 0) > UML_LIMITS.lanes) errors.push(overLimitMessage("Lane", spec.lanes!.length, UML_LIMITS.lanes));
   if (starts.length !== 1) errors.push("Flowchart/activity wajib punya tepat satu start.");
   if (ends.length < 1) errors.push("Flowchart/activity wajib punya minimal satu end.");
 
@@ -325,7 +364,6 @@ export function validateSpec(spec: CompactSpecLike, diagramType: SupportedDiagra
     if (lanes.length < 2) {
       errors.push("Activity diagram wajib punya minimal dua lane agar tanggung jawab aktor dan sistem jelas.");
     }
-    if (lanes.length > 5) errors.push("Activity diagram maksimal lima lane agar tetap terbaca.");
     const duplicateLanes = findDuplicates(lanes);
     if (duplicateLanes.length) errors.push(`Nama lane duplikat: ${duplicateLanes.join(", ")}.`);
     const knownLanes = new Set(lanes);

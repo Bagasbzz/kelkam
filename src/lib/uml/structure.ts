@@ -1,5 +1,6 @@
 import type { DiagramEdge, DiagramNode } from "../types/diagram";
 import { measureText, wrapToWidth } from "./text-fit";
+import { UML_LIMITS, overLimitMessage } from "./limits";
 
 export const STRUCTURAL_TYPES = ["class", "state", "erd", "component", "deployment"] as const;
 export type StructuralDiagramType = typeof STRUCTURAL_TYPES[number];
@@ -65,7 +66,8 @@ export function structuralSpecErrors(spec: StructureSpec, type: StructuralDiagra
     if (record(relation)) relations.push(relation);
     else errors.push("Relasi harus berupa objek.");
   }
-  if (elements.length > 18 || relations.length > 36) errors.push("Diagram maksimal 18 elemen dan 36 relasi.");
+  if (elements.length > UML_LIMITS.elements) errors.push(overLimitMessage("Elemen", elements.length, UML_LIMITS.elements));
+  if (relations.length > UML_LIMITS.relations) errors.push(overLimitMessage("Relasi", relations.length, UML_LIMITS.relations));
   const byId = new Map<unknown, Record<string, unknown>>();
   const kindOf = (element: Record<string, unknown>) => element.kind === undefined ? ELEMENT_KINDS[type][0] : element.kind;
   for (const element of elements) {
@@ -77,7 +79,7 @@ export function structuralSpecErrors(spec: StructureSpec, type: StructuralDiagra
     for (const field of ["attributes", "operations"] as const) {
       const values = element[field];
       if (values !== undefined && (!Array.isArray(values) || !values.every(nonempty))) errors.push(`${field} elemen ${String(id)} harus berupa array teks tidak kosong.`);
-      if (Array.isArray(values) && values.length > 20) errors.push(`${field} elemen ${String(id)} maksimal 20 anggota.`);
+      if (Array.isArray(values) && values.length > UML_LIMITS.members) errors.push(`${field === "attributes" ? "Atribut" : "Operasi"} elemen ${String(id)} berjumlah ${values.length}, batasnya ${UML_LIMITS.members}. Tampilkan anggota yang penting saja.`);
       if (Array.isArray(values) && values.length && ["initial", "final", "interface"].includes(String(kindOf(element)))) errors.push(`Elemen ${String(id)} tidak mendukung ${field}.`);
       if (field === "operations" && kindOf(element) === "entity" && Array.isArray(values) && values.length) errors.push(`Entitas ${String(id)} tidak mendukung operasi.`);
     }

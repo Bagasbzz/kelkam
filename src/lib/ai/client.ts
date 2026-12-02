@@ -76,6 +76,11 @@ function sanitizeMessageContent(msg: ChatMsg): ChatMsg {
   return msg;
 }
 
+/** Apakah permintaan chat membawa gambar (butuh model vision). */
+function hasImageInput(messages: ChatMsg[]) {
+  return messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part.type === "image_url"));
+}
+
 /**
  * Pengerasan SETIAP request chat sebelum dikirim ke provider:
  *  1. Kebijakan keamanan (anti prompt injection) ditempel di system prompt pertama.
@@ -97,7 +102,7 @@ function hardenChatRequest(body: ChatParams): ChatParams {
   }
   const requested = body.max_completion_tokens ?? body.max_tokens ?? DEFAULT_OUTPUT_TOKENS;
   if (!Number.isSafeInteger(requested) || requested <= 0) throw new AiBudgetError("Batas token tidak valid.");
-  const vision = messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part.type === "image_url"));
+  const vision = hasImageInput(messages);
   return {
     ...body,
     model: vision ? AI_MODEL_REVIEW : pickModel(body.model, AI_MODEL_FAST),
@@ -224,9 +229,11 @@ export function getAiClient() {
         if (!body.stream) {
           // Claude via gateway Mindaku dapat menghabiskan max_tokens untuk "thinking" tersembunyi lalu mengembalikan
           // isi kosong (finish=length). Satu kali coba ulang dengan model cepat agar fitur tidak gagal diam-diam.
+          // Tidak untuk permintaan bergambar: model cepat tidak menerima gambar, jadi coba ulang pasti gagal dan
+          // menutupi penyebab aslinya (pemanggil menangani jawaban kosong sendiri).
           const choice = (result as OpenAI.Chat.Completions.ChatCompletion).choices?.[0];
           const empty = !stripThinking(choice?.message?.content ?? "").trim() && !choice?.message?.tool_calls?.length;
-          if (empty && hardened.model !== AI_MODEL_FAST) {
+          if (empty && hardened.model !== AI_MODEL_FAST && !hasImageInput(hardened.messages)) {
             console.warn(`[ai] ${hardened.model} mengembalikan isi kosong (finish=${choice?.finish_reason}); mencoba ${AI_MODEL_FAST}`);
             const retry = await original({ ...hardened, model: AI_MODEL_FAST } as never, { ...options, maxRetries: 0 });
             scrubCompletion(retry);

@@ -27,6 +27,8 @@ import {
   NODE_MAX_WIDTH,
 } from "@/lib/uml/theme";
 import { UNTRUSTED_DATA_NOTICE, wrapUntrusted } from "@/lib/ai/guard";
+import { AiBudgetError } from "@/lib/server/ai-budget";
+import { UML_LIMITS } from "./limits";
 
 // LiteSpeed/Passenger di hosting memutus request di ~120 s → total budget route harus di bawah itu.
 export const ROUTE_BUDGET_MS = 95_000;
@@ -34,9 +36,60 @@ const MIN_STEP_MS = 15_000;
 /**
  * Batas output pembuatan spec diagram. 2.800 (dulu) terpotong di diagram besar (log 29/11: dua panggilan
  * berhenti tepat 2.800), lalu JSON rusak memicu panggilan perbaikan. Biaya hanya dari token yang keluar;
- * batas waktu panggilan (55 dtk) tetap berlaku. Klarifikasi (900) dan perbaikan (2.000) tidak diubah.
+ * batas waktu panggilan (55 dtk) tetap berlaku. Klarifikasi tetap 900. Perbaikan memakai batas yang sama
+ * (dulu 2.000): perbaikan menulis ulang seluruh spec, jadi batas kecil membuat spec besar pasti terpotong (U1).
  */
 export const UML_SPEC_MAX_TOKENS = 6000;
+
+/** Jenis kegagalan yang dibedakan untuk pesan ke pengguna (RENCANA bagian 36, U1 butir 1). */
+export type UmlFailureCode =
+  | "truncated" | "unreadable" | "empty" | "timeout" | "quality"
+  | "provider-busy" | "provider-auth" | "provider-rejected" | "provider-down" | "network" | "budget" | "unknown";
+
+export class UmlGenerationError extends Error {
+  constructor(readonly code: UmlFailureCode, message: string) {
+    super(message);
+    this.name = "UmlGenerationError";
+  }
+}
+
+const FAILURE_MESSAGES: Record<Exclude<UmlFailureCode, "budget" | "quality">, string> = {
+  truncated: "Jawaban AI terpotong sebelum diagram selesai ditulis, karena diagram yang diminta terlalu besar untuk satu jawaban. Persempit permintaan ke satu fitur atau skenario, atau pecah menjadi beberapa diagram.",
+  unreadable: "Jawaban AI tidak berbentuk diagram yang bisa dibaca sistem. Coba lagi; bila berulang, ubah kalimat permintaan agar lebih jelas.",
+  empty: "AI tidak mengirim jawaban (jawaban kosong). Biasanya hanya sementara, silakan coba lagi.",
+  timeout: "Waktu tunggu AI habis (batas sekitar 95 detik per permintaan). Diagram yang diminta mungkin terlalu besar; persempit ke satu fitur atau skenario, atau coba lagi beberapa saat.",
+  "provider-busy": "Layanan AI sedang penuh (terlalu banyak permintaan). Coba lagi 1–2 menit lagi.",
+  "provider-auth": "Penyedia AI menolak akses dari server (kunci atau izin). Hubungi admin.",
+  "provider-rejected": "Penyedia AI menolak permintaan ini, biasanya karena isinya terlalu panjang. Persingkat deskripsi lalu coba lagi.",
+  "provider-down": "Penyedia AI sedang bermasalah. Coba lagi beberapa saat.",
+  network: "Koneksi server ke penyedia AI terputus. Coba lagi.",
+  unknown: "Gagal menghasilkan diagram karena kesalahan yang tidak dikenali. Coba lagi; bila berulang, laporkan ke admin.",
+};
+
+/** Klasifikasi error apa pun (provider, jaringan, parsing, anggaran) menjadi kode + pesan yang bisa dipahami pengguna. */
+export function describeUmlFailure(error: unknown): { status: number; code: UmlFailureCode; message: string } {
+  if (error instanceof UmlGenerationError) {
+    const status = error.code === "timeout" ? 504 : error.code === "quality" ? 422 : 502;
+    return { status, code: error.code, message: error.message };
+  }
+  if (error instanceof AiBudgetError) return { status: 429, code: "budget", message: error.message };
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  if (/timeout|timed out|aborted/i.test(message) || (error instanceof Error && /Timeout|Abort/.test(error.name))) {
+    return { status: 504, code: "timeout", message: FAILURE_MESSAGES.timeout };
+  }
+  const status = typeof (error as { status?: unknown })?.status === "number" ? (error as { status: number }).status : null;
+  const pick = (code: Exclude<UmlFailureCode, "budget" | "quality">, http: number) => ({ status: http, code, message: FAILURE_MESSAGES[code] });
+  if (status === 429) return pick("provider-busy", 503);
+  if (status === 401 || status === 403) return pick("provider-auth", 502);
+  if (status === 400 || status === 413 || status === 422) return pick("provider-rejected", 502);
+  if (status !== null && status >= 500) return pick("provider-down", 502);
+  const code = (error as { code?: unknown; cause?: { code?: unknown } })?.code ?? (error as { cause?: { code?: unknown } })?.cause?.code;
+  if (/ECONN|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR/.test(String(code ?? "")) || /fetch failed|connection error|socket hang up|network/i.test(message)) {
+    return pick("network", 502);
+  }
+  if (error instanceof SyntaxError) return pick("unreadable", 502);
+  return pick("unknown", 500);
+}
 
 export type { DiagramType } from "@/lib/types/diagram";
 type GenerationMode = "direct" | "clarify";
@@ -67,6 +120,8 @@ export interface CompactSpec extends SequenceSpec, StructureSpec {
 export interface GenerateUmlRequest {
   prompt?: unknown;
   diagramType?: unknown;
+  /** true = pakai diagramType apa adanya, jangan ditebak dari prompt (dipakai job laporan). */
+  diagramTypeLocked?: unknown;
   existingSummary?: unknown;
   reportContext?: unknown;
   generationMode?: unknown;
@@ -293,7 +348,7 @@ function validationErrorsToQuestions(errors: string[], diagramType: DiagramType)
   return questions;
 }
 
-function buildStrictSystemPrompt(
+export function buildStrictSystemPrompt(
   diagramType: DiagramType,
   mode: GenerationMode,
   askFirst: boolean,
@@ -318,11 +373,6 @@ function buildStrictSystemPrompt(
 
   if (askFirst) {
     base.push(
-      'Schema class/state/erd/component/deployment: {"title":"...","elements":[{"id":"e1","name":"Nama","kind":"class|state|initial|final|entity|component|interface|device|execution|artifact","attributes":["- id: int"],"operations":["+ simpan(): void"],"stereotype":"opsional","parent":"id-container-opsional"}],"relations":[{"from":"e1","to":"e2","label":"...","kind":"association|inheritance|realization|aggregation|composition|dependency|transition|communication","fromCardinality":"1","toCardinality":"0..*"}]}.',
-      "- Class: class dengan kompartemen atribut/operasi; inheritance/realization panah menuju induk/interface, composition/aggregation diamond di from (pemilik). ERD: entity dengan PK/FK di attributes dan cardinality pada relasi association.",
-      "- State: kind initial/state/final; tepat satu initial dan minimal satu final, initial punya koneksi keluar, final tidak punya koneksi keluar. Relasi transition boleh self-loop; label event [guard] / action.",
-      "- Component: kind component/interface dan relasi dependency/realization/association. Deployment: kind device/execution/artifact; parent mengacu container device/execution, relasi communication/dependency. Jangan buat siklus containment.",
-      "- Diagram struktural maksimal 18 elemen dan 36 relasi. Gunakan hanya schema untuk tipe yang diminta, bukan steps flowchart atau participants sequence.",
       "Mode tanya dulu: jangan buat diagram final sekarang.",
       "Balas JSON valid dengan schema: {\"needsClarification\":true,\"clarification\":\"pertanyaan singkat\",\"clarificationQuestions\":[\"...\",\"...\"]}.",
       "Ajukan 2 atau 3 pertanyaan paling penting yang benar-benar menentukan struktur diagram.",
@@ -341,18 +391,32 @@ function buildStrictSystemPrompt(
     "- Label singkat, spesifik, dan formal.",
     "- Jangan sertakan x, y, width, height, lines, atau atribut render lain.",
     "- Jangan menghasilkan node/relasi yang saling bertabrakan atau melompati struktur utama.",
+    "- Patuhi batas jumlah elemen per tipe di bawah. Bila kebutuhan lebih besar, ringkas langkah/elemen yang mirip dan fokus pada alur utama; jangan memotong alur di tengah.",
   );
 
-  if (!askFirst) {
+  if (!askFirst && isStructuralType(diagramType)) {
+    // Dulu schema struktural hanya ada di mode tanya dulu, sehingga mode langsung (bawaan) membuat class/ERD/state/
+    // component/deployment tanpa schema dan sering gagal validasi.
+    base.push(
+      'Schema class/state/erd/component/deployment: {"needsClarification":false,"title":"...","elements":[{"id":"e1","name":"Nama","kind":"class|state|initial|final|entity|component|interface|device|execution|artifact","attributes":["- id: int"],"operations":["+ simpan(): void"],"stereotype":"opsional","parent":"id-container-opsional"}],"relations":[{"from":"e1","to":"e2","label":"...","kind":"association|inheritance|realization|aggregation|composition|dependency|transition|communication","fromCardinality":"1","toCardinality":"0..*"}]}.',
+      "- Class: class dengan kompartemen atribut/operasi; inheritance/realization panah menuju induk/interface, composition/aggregation diamond di from (pemilik). ERD: entity dengan PK/FK di attributes dan cardinality pada relasi association.",
+      "- State: kind initial/state/final; tepat satu initial dan minimal satu final, initial punya koneksi keluar, final tidak punya koneksi keluar. Relasi transition boleh self-loop; label event [guard] / action.",
+      "- Component: kind component/interface dan relasi dependency/realization/association. Deployment: kind device/execution/artifact; parent mengacu container device/execution, relasi communication/dependency. Jangan buat siklus containment.",
+      `- Diagram struktural maksimal ${UML_LIMITS.elements} elemen, ${UML_LIMITS.relations} relasi, dan ${UML_LIMITS.members} atribut/operasi per elemen. Gunakan hanya schema untuk tipe yang diminta, bukan steps flowchart atau participants sequence.`,
+    );
+  }
+
+  if (!askFirst && !isStructuralType(diagramType)) {
     base.push(
       "Schema flowchart/activity: {\"needsClarification\":false,\"title\":\"...\",\"lanes\":[\"Pengguna\",\"Sistem\"],\"steps\":[{\"id\":\"s1\",\"lane\":\"Pengguna\",\"type\":\"start\",\"text\":\"Mulai\",\"next\":\"s2\"},{\"id\":\"s2\",\"lane\":\"Pengguna\",\"type\":\"activity|process|decision|end\",\"text\":\"...\",\"next\":\"s3\",\"yes\":\"s4\",\"no\":\"s5\"}]}.",
       "Schema usecase: {\"needsClarification\":false,\"title\":\"...\",\"actors\":[{\"id\":\"a1\",\"name\":\"Admin\",\"side\":\"left\"}],\"usecases\":[{\"id\":\"u1\",\"text\":\"Kelola data\",\"actors\":[\"a1\"]}]}.",
       "Schema sequence: {\"needsClarification\":false,\"title\":\"...\",\"participants\":[{\"id\":\"user\",\"name\":\"Pengguna\"},{\"id\":\"system\",\"name\":\"Sistem\"}],\"messages\":[{\"from\":\"user\",\"to\":\"system\",\"text\":\"Kirim permintaan\"},{\"from\":\"system\",\"to\":\"user\",\"text\":\"Kirim respons\",\"return\":true}]}.",
       "Aturan ketat per tipe:",
       "- Flowchart/activity wajib punya tepat satu start dan minimal satu end. Decision wajib punya cabang yes dan no yang berbeda.",
+      `- Flowchart/activity maksimal ${UML_LIMITS.flowSteps} langkah (termasuk start/end) dan ${UML_LIMITS.lanes} lane.`,
       "- Activity pakai lane konsisten dan alur login/CRUD/transaksi harus terlihat natural: input -> validasi -> keputusan -> hasil.",
-      "- Use case harus memakai aktor nyata dan use case berbentuk kata kerja.",
-      "- Sequence gunakan 2-6 participant dan 4-12 message berurutan; kind message boleh sync, async, return, create, destroy. Self-message diperbolehkan untuk sync/async.",
+      `- Use case harus memakai aktor nyata dan use case berbentuk kata kerja; maksimal ${UML_LIMITS.actors} aktor dan ${UML_LIMITS.usecases} use case.`,
+      `- Sequence gunakan 2-${UML_LIMITS.participants} participant dan 4-${UML_LIMITS.messages} message berurutan; kind message boleh sync, async, return, create, destroy. Self-message diperbolehkan untuk sync/async.`,
       "- Participant punya kind opsional: participant/actor/boundary/control/entity/database. Pesan tanpa kind dianggap sync; return:true dari schema lama tetap diterima.",
       'Schema sequence tambahan opsional: "activations":[{"participant":"system","from":1,"to":4,"depth":0}], "fragments":[{"kind":"alt","from":1,"to":4,"participants":["user","system"],"operands":[{"from":1,"guard":"valid"},{"from":3,"guard":"tidak valid"}]}], "notes":[{"kind":"note","text":"Validasi sesi","after":0,"participants":["system"]},{"kind":"ref","text":"Autentikasi","after":4,"participants":["user","system"]}].',
       "- Semua from/to activation/fragment dan from operand adalah nomor pesan inklusif mulai 1; after note/ref 0 sebelum pesan pertama. Operand pertama dimulai di from fragment. Fragment harus terpisah atau bersarang, tidak saling memotong. Jangan hasilkan koordinat render.",
@@ -387,6 +451,8 @@ function buildRepairPrompt(
     `Spec sebelumnya: ${JSON.stringify(brokenSpec)}`,
     `Error validasi: ${validationErrors.join(" | ")}`,
     "Perbaiki dengan asumsi paling masuk akal, jangan tambah node liar, dan pastikan relasi mengarah ke id yang ada.",
+    "Bila error menyebut jumlah melebihi batas, ringkas: gabungkan langkah/elemen yang mirip sampai di bawah batas tanpa memutus alur utama.",
+    "Bila spec sebelumnya terpotong (alur belum sampai akhir), lengkapi bagian yang hilang sampai end.",
     "Kalau diagram alur, pastikan start/end dan cabang decision benar-benar lengkap.",
     scenarioHints.length ? `Petunjuk domain: ${scenarioHints.join(" || ")}` : "",
     "Output harus tetap mengikuti schema tipe diagram yang diminta.",
@@ -394,6 +460,8 @@ function buildRepairPrompt(
 }
 
 function normalizeSpec(spec: CompactSpec, diagramType: DiagramType, prompt: string, reportContext: unknown): CompactSpec {
+  // Tidak ada pemotongan jumlah di sini: elemen berlebih ditolak validateSpec dengan pesan yang menyebut jumlahnya
+  // (dulu dipotong diam-diam sehingga langkah yang masih dirujuk hilang dan validasi gagal dengan pesan menyesatkan).
   const fallback = buildGenericSpec(prompt, diagramType, reportContext);
   const normalized: CompactSpec = { ...spec };
 
@@ -406,13 +474,13 @@ function normalizeSpec(spec: CompactSpec, diagramType: DiagramType, prompt: stri
   };
 
   if (diagramType === "usecase") {
-    const actors = (normalized.actors || []).slice(0, 6).map((actor, index) => ({
+    const actors = (normalized.actors || []).map((actor, index) => ({
       id: cleanId(actor.id || actor.name, `actor-${index + 1}`),
       name: cleanText(actor.name, `Aktor ${index + 1}`, 34),
       side: actor.side === "right" ? "right" as const : "left" as const,
     }));
     const actorIds = new Set(actors.map((actor) => actor.id));
-    const usecases = (normalized.usecases || []).slice(0, 10).map((usecase, index) => {
+    const usecases = (normalized.usecases || []).map((usecase, index) => {
       const connectedActors = (usecase.actors || []).map((actorId) => cleanId(actorId, "")).filter((actorId) => actorIds.has(actorId));
       return {
         id: cleanId(usecase.id || usecase.text, `uc-${index + 1}`),
@@ -424,12 +492,12 @@ function normalizeSpec(spec: CompactSpec, diagramType: DiagramType, prompt: stri
   }
 
   if (diagramType === "sequence") {
-    const participants = (normalized.participants || []).slice(0, 6).map((participant, index) => ({
+    const participants = (normalized.participants || []).map((participant, index) => ({
       id: cleanId(participant.id || participant.name, `p${index + 1}`),
       name: cleanText(participant.name, `Partisipan ${index + 1}`, 36),
       kind: participant.kind,
     }));
-    const messages = (normalized.messages || []).slice(0, 12).map((message) => ({
+    const messages = (normalized.messages || []).map((message) => ({
       from: cleanId(message.from, participants[0]?.id || ""),
       to: cleanId(message.to, participants[Math.min(1, participants.length - 1)]?.id || ""),
       text: cleanText(message.text, "Kirim pesan", 52),
@@ -439,15 +507,15 @@ function normalizeSpec(spec: CompactSpec, diagramType: DiagramType, prompt: stri
 
     return {
       ...normalized, participants, messages,
-      activations: spec.activations?.slice(0, 24).map((a) => ({ ...a, participant: cleanId(a.participant, "") })),
-      fragments: spec.fragments?.slice(0, 6).map((f) => ({ ...f, participants: f.participants?.map((id) => cleanId(id, "")), operands: f.operands.map((o) => ({ ...o, guard: cleanText(o.guard, "kondisi", 100) })) })),
-      notes: spec.notes?.slice(0, 8).map((n) => ({ ...n, text: cleanText(n.text, "Catatan", 180), participants: n.participants.map((id) => cleanId(id, "")) })),
+      activations: spec.activations?.map((a) => ({ ...a, participant: cleanId(a.participant, "") })),
+      fragments: spec.fragments?.map((f) => ({ ...f, participants: f.participants?.map((id) => cleanId(id, "")), operands: f.operands.map((o) => ({ ...o, guard: cleanText(o.guard, "kondisi", 100) })) })),
+      notes: spec.notes?.map((n) => ({ ...n, text: cleanText(n.text, "Catatan", 180), participants: n.participants.map((id) => cleanId(id, "")) })),
     };
   }
 
   const fallbackLanes = diagramType === "activity" ? fallback.lanes : undefined;
-  normalized.lanes = Array.isArray(normalized.lanes) && normalized.lanes.length ? normalized.lanes.slice(0, 5).map((lane) => cleanText(lane, "Lane", 28)) : fallbackLanes;
-  normalized.steps = Array.isArray(normalized.steps) ? normalized.steps.slice(0, 18) : [];
+  normalized.lanes = Array.isArray(normalized.lanes) && normalized.lanes.length ? normalized.lanes.map((lane) => cleanText(lane, "Lane", 28)) : fallbackLanes;
+  normalized.steps = Array.isArray(normalized.steps) ? normalized.steps : [];
 
   return normalized;
 }
@@ -460,13 +528,13 @@ export function specToDiagram(spec: CompactSpec, diagramType: DiagramType): Rend
   }
 
   if (diagramType === "usecase") {
-    const actors = (spec.actors?.length ? spec.actors : [{ id: "actor-1", name: "Pengguna", side: "left" as const }]).slice(0, 6).map((actor, index) => ({
+    const actors = (spec.actors?.length ? spec.actors : [{ id: "actor-1", name: "Pengguna", side: "left" as const }]).map((actor, index) => ({
       id: cleanId(actor.id, `actor-${index + 1}`),
       name: cleanText(actor.name, `Aktor ${index + 1}`, 34),
       side: actor.side === "right" ? "right" as const : "left" as const,
     }));
     const actorIds = new Set(actors.map((actor) => actor.id));
-    const usecases = (spec.usecases?.length ? spec.usecases : [{ id: "uc-1", text: spec.title || "Menggunakan Sistem", actors: [actors[0].id] }]).slice(0, 10).map((usecase, index) => {
+    const usecases = (spec.usecases?.length ? spec.usecases : [{ id: "uc-1", text: spec.title || "Menggunakan Sistem", actors: [actors[0].id] }]).map((usecase, index) => {
       const connectedActors = (usecase.actors || []).map((actorId) => cleanId(actorId, "")).filter((actorId) => actorIds.has(actorId));
       return {
         id: cleanId(usecase.id, `uc-${index + 1}`),
@@ -493,8 +561,9 @@ export function specToDiagram(spec: CompactSpec, diagramType: DiagramType): Rend
     { id: "end", type: "end", text: "Selesai" },
   ];
   // Satu lane saja tidak memberi informasi (semua node di satu kolom tinggi) → pakai layout kolom cabang.
-  const lanes = spec.lanes && spec.lanes.length > 1 ? spec.lanes.slice(0, 5) : [];
-  const normalizedSteps: CompactStep[] = steps.slice(0, 16).map((step, index) => ({
+  // Jumlah lane/langkah tidak dipotong di sini: batasnya diperiksa validateSpec sebelum digambar.
+  const lanes = spec.lanes && spec.lanes.length > 1 ? spec.lanes : [];
+  const normalizedSteps: CompactStep[] = steps.map((step, index) => ({
     ...step,
     id: cleanId(step.id, `s${index + 1}`),
     type: (["start", "end", "process", "activity", "decision"].includes(step.type) ? step.type : (diagramType === "activity" ? "activity" : "process")) as StepType,
@@ -676,6 +745,24 @@ function extractJson(text: string) {
   return parseCompactSpec(JSON.parse(json.trim()) as unknown);
 }
 
+/**
+ * Baca jawaban model menjadi spec. Bila JSON tidak utuh (terpotong karena batas token, atau ada teks rusak),
+ * objek yang sudah lengkap diselamatkan; spec hasil selamatan lalu divalidasi dan, bila perlu, dilengkapi oleh
+ * panggilan perbaikan. Bila tidak ada yang bisa diselamatkan, lempar error dengan penyebab yang jelas.
+ */
+export function parseModelSpec(text: string, finishReason: string | null | undefined, diagramType: DiagramType): { spec: CompactSpec; salvaged: boolean } {
+  const clean = stripThinking(text).trim();
+  const truncated = finishReason === "length";
+  if (!clean) throw new UmlGenerationError(truncated ? "truncated" : "empty", FAILURE_MESSAGES[truncated ? "truncated" : "empty"]);
+  try {
+    return { spec: extractJson(clean), salvaged: false };
+  } catch {
+    const partial = parsePartialSpec(clean, diagramType);
+    if (partial) return { spec: { ...partial.spec, needsClarification: false }, salvaged: true };
+    throw new UmlGenerationError(truncated ? "truncated" : "unreadable", FAILURE_MESSAGES[truncated ? "truncated" : "unreadable"]);
+  }
+}
+
 function prepareDiagram(
   spec: CompactSpec,
   diagramType: DiagramType,
@@ -780,14 +867,16 @@ async function streamChat(params: ChatParams, timeoutMs: number, onDelta: (fullT
     );
     let text = "";
     let usage: number | undefined;
+    let finishReason: string | null = null;
     for await (const chunk of stream) {
       const delta = chunk.choices?.[0]?.delta?.content;
       if (delta) { text += delta; onDelta(text); }
+      if (chunk.choices?.[0]?.finish_reason) finishReason = chunk.choices[0].finish_reason;
       if (chunk.usage?.total_tokens) usage = chunk.usage.total_tokens;
     }
-    return { text, usage };
+    return { text, usage, finishReason };
   } catch (error) {
-    if (controller.signal.aborted) throw new Error("timeout: AI stream dibatalkan karena melewati batas waktu");
+    if (controller.signal.aborted) throw new UmlGenerationError("timeout", FAILURE_MESSAGES.timeout);
     throw error;
   } finally {
     clearTimeout(timer);
@@ -804,7 +893,11 @@ export async function runUmlPipeline(body: GenerateUmlRequest, emit: Emit, budge
   if (!prompt) return { status: 400, payload: { success: false, error: "Prompt tidak boleh kosong" } };
 
   const requestedType = optionalString(body.diagramType, 20);
-  const normalizedType: DiagramType = inferDiagramTypeFromPrompt(prompt)
+  // Tebakan dari teks mentah (baris kode bisa dikenali); job laporan mengunci tipe dari rencana.
+  const inferredType = body.diagramTypeLocked === true && isDiagramType(requestedType)
+    ? null
+    : inferDiagramTypeFromPrompt(typeof body.prompt === "string" ? body.prompt : prompt);
+  const normalizedType: DiagramType = inferredType
     ?? (isDiagramType(requestedType) ? requestedType : "flowchart");
   const done = (payload: Record<string, unknown>, status = 200): PipelineResult => ({
     status,
@@ -862,7 +955,7 @@ export async function runUmlPipeline(body: GenerateUmlRequest, emit: Emit, budge
         model,
         messages,
         temperature: repairSpec ? 0.08 : askFirst ? 0.18 : 0.1,
-        max_tokens: repairSpec ? 2000 : askFirst ? 900 : UML_SPEC_MAX_TOKENS,
+        max_tokens: askFirst ? 900 : UML_SPEC_MAX_TOKENS,
       };
       emit({
         type: "status",
@@ -892,7 +985,7 @@ export async function runUmlPipeline(body: GenerateUmlRequest, emit: Emit, budge
         if (diagram) emit({ type: "partial", data: diagram, count: partial.count });
       };
 
-      let result: { text: string; usage?: number };
+      let result: { text: string; usage?: number; finishReason: string | null };
       try {
         // Spec UML sudah dikunci schema+aturan; reasoning tersembunyi model GPT-5 yang bikin lambat, bukan outputnya.
         result = await streamChat({ ...baseParams, reasoning_effort: "low", response_format: { type: "json_object" } }, timeout, onDelta);
@@ -902,20 +995,25 @@ export async function runUmlPipeline(body: GenerateUmlRequest, emit: Emit, budge
         // Provider tidak kenal parameter tambahan → ulang polos.
         result = await streamChat(baseParams, Math.min(timeout, remainingMs()), onDelta);
       }
-      console.info(`[generate-uml] ${model} ${phase} ${Date.now() - t0}ms ttft=${firstTokenAt ? firstTokenAt - t0 : "-"}ms tokens=${result.usage ?? "?"}`);
+      console.info(`[generate-uml] ${model} ${phase} ${Date.now() - t0}ms ttft=${firstTokenAt ? firstTokenAt - t0 : "-"}ms tokens=${result.usage ?? "?"} finish=${result.finishReason ?? "?"}`);
       emit({ type: "status", phase: "validate", text: "Memeriksa struktur dan menyusun tata letak…" });
-      return extractJson(result.text || "{}");
+      const parsed = parseModelSpec(result.text, result.finishReason, normalizedType);
+      if (parsed.salvaged) {
+        console.warn(`[generate-uml] jawaban ${model} tidak utuh (finish=${result.finishReason ?? "?"}); bagian lengkap diselamatkan`);
+        emit({ type: "status", phase: "validate", text: "Jawaban AI tidak utuh; bagian yang lengkap dipakai lalu dilengkapi…" });
+      }
+      return parsed;
     };
 
     const budget = remainingMs();
-    if (budget < MIN_STEP_MS) throw new Error("timeout: budget route habis");
+    if (budget < MIN_STEP_MS) throw new UmlGenerationError("timeout", FAILURE_MESSAGES.timeout);
     if (quick) return callModel(AI_MODEL_FAST, Math.min(35_000, budget));
 
     // Model utama dapat ≤55 s; kalau timeout dan masih ada sisa budget, coba sekali dengan model cepat.
     try {
       return await callModel(AI_MODEL, Math.min(55_000, budget));
     } catch (error) {
-      const isTimeout = error instanceof Error && /timeout|timed out|aborted/i.test(error.message);
+      const isTimeout = describeUmlFailure(error).code === "timeout";
       const left = remainingMs();
       if (!isTimeout || left < MIN_STEP_MS) throw error;
       emit({ type: "status", phase: "fallback", text: "Proses lebih lama dari biasanya, mencoba jalur lebih cepat…" });
@@ -923,8 +1021,21 @@ export async function runUmlPipeline(body: GenerateUmlRequest, emit: Emit, budge
     }
   };
 
+  /** Gagal pemeriksaan kualitas: sebutkan semua masalahnya dalam bahasa biasa, bukan pertanyaan generik. */
+  const qualityFailure = (validation: DiagramValidationResult, source: string, reason: string) => {
+    const problems = Array.from(new Set(validation.errors)).slice(0, 8);
+    return done({
+      success: false,
+      errorCode: "quality" satisfies UmlFailureCode,
+      error: `Diagram belum lolos pemeriksaan sistem (${reason}). Perbaiki permintaan sesuai daftar masalah lalu coba lagi.`,
+      problems,
+      validation,
+      source,
+    }, 422);
+  };
+
   if (askFirst) {
-    const spec = await runGeneration();
+    const { spec } = await runGeneration();
     const questions = normalizeClarificationQuestions(spec.clarificationQuestions || (spec.clarification ? [spec.clarification] : []));
     return done({
       success: false,
@@ -935,11 +1046,13 @@ export async function runUmlPipeline(body: GenerateUmlRequest, emit: Emit, budge
     });
   }
 
-  let spec = await runGeneration();
+  const first = await runGeneration();
+  let spec = first.spec;
+  const notes: string[] = first.salvaged ? ["Jawaban AI pertama tidak utuh; bagian yang lengkap dipakai lalu dilengkapi otomatis. Periksa kembali kelengkapan alurnya."] : [];
 
   if (spec.needsClarification) {
     if (mode === "direct" && hasEnoughPromptDetail(prompt, reportContext) && remainingMs() >= MIN_STEP_MS) {
-      spec = await runGeneration(spec, ["Prompt sudah cukup detail. Bentuk spec final tanpa meminta klarifikasi tambahan."]);
+      spec = (await runGeneration(spec, ["Prompt sudah cukup detail. Bentuk spec final tanpa meminta klarifikasi tambahan."])).spec;
     } else {
       const questions = normalizeClarificationQuestions(spec.clarificationQuestions || (spec.clarification ? [spec.clarification] : []));
       return done({
@@ -966,22 +1079,28 @@ export async function runUmlPipeline(body: GenerateUmlRequest, emit: Emit, budge
   const normalizedSpec = normalizeSpec(spec, normalizedType, prompt, reportContext);
   const initialAssessment = prepareDiagram(normalizedSpec, normalizedType, validationPromptContext);
   if ((!initialAssessment.validation.ok || !initialAssessment.data) && remainingMs() < MIN_STEP_MS) {
-    return done({
-      success: false,
-      needsClarification: true,
-      clarification: "Struktur diagram belum lolos pemeriksaan kualitas dan waktu perbaikan otomatis habis. Jawab pertanyaan berikut lalu coba lagi.",
-      clarificationQuestions: validationErrorsToQuestions(initialAssessment.validation.errors, normalizedType),
-      validation: initialAssessment.validation,
-      source: "quality-gate-timeout",
-    });
+    return qualityFailure(initialAssessment.validation, "quality-gate-timeout", "waktu untuk perbaikan otomatis sudah habis");
   }
   if (!initialAssessment.validation.ok || !initialAssessment.data) {
-    const repairedSpec = await runGeneration(normalizedSpec, initialAssessment.validation.errors);
+    const repairErrors = first.salvaged
+      ? ["Spec sebelumnya terpotong sebelum selesai; lengkapi langkah/elemen yang hilang sampai akhir.", ...initialAssessment.validation.errors]
+      : initialAssessment.validation.errors;
+    let repaired: Awaited<ReturnType<typeof runGeneration>>;
+    try {
+      repaired = await runGeneration(normalizedSpec, repairErrors);
+    } catch (error) {
+      // Perbaikan gagal (waktu habis, terpotong, provider): tetap tampilkan masalah asli + sebab perbaikan gagal.
+      const failure = describeUmlFailure(error);
+      console.warn(`[generate-uml] perbaikan gagal: ${failure.code}`, error);
+      return qualityFailure(initialAssessment.validation, "quality-gate-repair-failed", `perbaikan otomatis gagal: ${failure.message}`);
+    }
+    const repairedSpec = repaired.spec;
     if (!repairedSpec.needsClarification) {
       const repairedNormalized = normalizeSpec(repairedSpec, normalizedType, prompt, reportContext);
       const repairedAssessment = prepareDiagram(repairedNormalized, normalizedType, validationPromptContext);
       if (repairedAssessment.validation.ok && repairedAssessment.data) {
         repairedAssessment.validation.warnings = Array.from(new Set([
+          ...notes,
           ...repairedAssessment.validation.warnings,
           ...(repairedSpec.qualityNotes || []),
         ]));
@@ -994,14 +1113,7 @@ export async function runUmlPipeline(body: GenerateUmlRequest, emit: Emit, budge
         });
       }
 
-      return done({
-        success: false,
-        needsClarification: true,
-        clarification: "Struktur diagram belum lolos pemeriksaan kualitas setelah perbaikan otomatis.",
-        clarificationQuestions: validationErrorsToQuestions(repairedAssessment.validation.errors, normalizedType),
-        validation: repairedAssessment.validation,
-        source: "quality-gate",
-      });
+      return qualityFailure(repairedAssessment.validation, "quality-gate", "sudah diperbaiki otomatis satu kali");
     }
 
     const repairQuestions = normalizeClarificationQuestions(
@@ -1018,12 +1130,14 @@ export async function runUmlPipeline(body: GenerateUmlRequest, emit: Emit, budge
       clarificationQuestions: repairQuestions.length
         ? repairQuestions
         : validationErrorsToQuestions(initialAssessment.validation.errors, normalizedType),
+      problems: Array.from(new Set(initialAssessment.validation.errors)).slice(0, 8),
       validation: initialAssessment.validation,
       source: "quality-gate",
     });
   }
 
   initialAssessment.validation.warnings = Array.from(new Set([
+    ...notes,
     ...initialAssessment.validation.warnings,
     ...(spec.qualityNotes || []),
   ]));
@@ -1037,22 +1151,9 @@ export async function runUmlPipeline(body: GenerateUmlRequest, emit: Emit, budge
 }
 
 export function errorToResult(error: unknown): PipelineResult {
-  console.error("API /api/ai/generate-uml Error:", error);
-  const isTimeout = error instanceof Error && /timeout|timed out|aborted/i.test(error.message);
-  if (isTimeout) {
-    return {
-      status: 504,
-      payload: { success: false, error: "Waktu tunggu AI pembuatan diagram habis. Coba persempit deskripsi alur atau coba beberapa saat lagi." },
-    };
-  }
-  const providerStatus = typeof (error as { status?: unknown })?.status === "number" ? (error as { status: number }).status : null;
-  if (providerStatus === 429) {
-    return { status: 503, payload: { success: false, error: "Layanan AI sedang penuh. Coba lagi beberapa saat." } };
-  }
-  return {
-    status: 500,
-    payload: { success: false, error: "Gagal menghasilkan diagram. Coba lagi atau gunakan mode tanya dulu." },
-  };
+  const failure = describeUmlFailure(error);
+  console.error(`API /api/ai/generate-uml Error [${failure.code}]:`, error);
+  return { status: failure.status, payload: { success: false, errorCode: failure.code, error: failure.message } };
 }
 
 // ---------------------------------------------------------------------------
@@ -1079,6 +1180,7 @@ export async function generateUmlForReport(input: {
   const body: GenerateUmlRequest = {
     prompt,
     diagramType: input.diagramType,
+    diagramTypeLocked: true,
     reportContext: input.reportContext,
     generationMode: "direct",
   };
@@ -1097,7 +1199,9 @@ export async function generateUmlForReport(input: {
     };
   }
   const clarification = typeof payload.clarification === "string" ? payload.clarification : "";
-  const errorText = typeof payload.error === "string" ? payload.error : clarification || "Diagram tidak lolos validasi.";
+  const problems = Array.isArray(payload.problems) ? payload.problems.filter((p): p is string => typeof p === "string").slice(0, 3) : [];
+  const baseError = typeof payload.error === "string" ? payload.error : clarification || "Diagram tidak lolos validasi.";
+  const errorText = problems.length ? `${baseError} Masalah: ${problems.join(" ")}` : baseError;
   return { ok: false, warnings: validation?.warnings ?? [], error: errorText };
 }
 

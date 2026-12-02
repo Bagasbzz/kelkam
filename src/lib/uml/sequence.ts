@@ -8,6 +8,7 @@ import {
   SEQ_FIRST_MESSAGE_OFFSET, SEQ_ROW_GAP, SEQ_SELF_LOOP_H, SEQ_START_X,
   SEQ_TAIL, SEQ_TOP_Y, sequenceGap,
 } from "./theme";
+import { UML_LIMITS, overLimitMessage } from "./limits";
 
 export interface SequenceSpec {
   participants?: { id: string; name: string; kind?: ParticipantKind }[];
@@ -33,7 +34,8 @@ export function sequenceSpecErrors(spec: SequenceSpec): string[] {
   const messages = spec.messages ?? [];
   const ids = new Set(participants.map((p) => p.id));
   if (ids.size !== participants.length || participants.some((p) => !p.id.trim() || !p.name.trim())) errors.push("ID/nama participant kosong atau duplikat.");
-  if (participants.length > 6 || messages.length > 12) errors.push("Sequence maksimal enam participant dan dua belas pesan.");
+  if (participants.length > UML_LIMITS.participants) errors.push(overLimitMessage("Participant sequence", participants.length, UML_LIMITS.participants));
+  if (messages.length > UML_LIMITS.messages) errors.push(overLimitMessage("Pesan sequence", messages.length, UML_LIMITS.messages));
   const range = (from: number, to: number) => Number.isInteger(from) && Number.isInteger(to) && from >= 1 && to >= from && to <= messages.length;
   const created = new Set<string>();
   const destroyed = new Set<string>();
@@ -50,7 +52,9 @@ export function sequenceSpecErrors(spec: SequenceSpec): string[] {
     } else if (needsCreation.has(m.to) && !created.has(m.to)) errors.push(`Pesan ${i + 1} menuju participant sebelum create.`);
     if (kind === "destroy") destroyed.add(m.to);
   });
-  if ((spec.activations?.length ?? 0) > 24 || (spec.fragments?.length ?? 0) > 6 || (spec.notes?.length ?? 0) > 8) errors.push("Terlalu banyak elemen pendukung sequence.");
+  if ((spec.activations?.length ?? 0) > UML_LIMITS.activations) errors.push(overLimitMessage("Activation", spec.activations!.length, UML_LIMITS.activations));
+  if ((spec.fragments?.length ?? 0) > UML_LIMITS.fragments) errors.push(overLimitMessage("Fragment (alt/opt/loop)", spec.fragments!.length, UML_LIMITS.fragments));
+  if ((spec.notes?.length ?? 0) > UML_LIMITS.notes) errors.push(overLimitMessage("Catatan/ref", spec.notes!.length, UML_LIMITS.notes));
   for (const a of spec.activations ?? []) {
     if (!ids.has(a.participant) || !range(a.from, a.to) || !Number.isInteger(a.depth ?? 0) || (a.depth ?? 0) < 0 || (a.depth ?? 0) > 5) errors.push("Activation memiliki participant, rentang pesan, atau depth tidak valid.");
     const createAt = messages.findIndex((m) => m.to === a.participant && messageKind(m) === "create");
@@ -76,8 +80,9 @@ export function sequenceSpecErrors(spec: SequenceSpec): string[] {
 
 /** Semua koordinat vertikal berasal dari urutan pesan, bukan koordinat buatan model. */
 export function sequenceToDiagram(spec: SequenceSpec): { nodes: DiagramNode[]; edges: DiagramEdge[] } {
-  const participants = (spec.participants ?? []).slice(0, 6);
-  const messages = (spec.messages ?? []).slice(0, 12);
+  // Tidak dipotong: jumlah sudah diperiksa sequenceSpecErrors sebelum digambar (pratinjau stream boleh lebih).
+  const participants = spec.participants ?? [];
+  const messages = spec.messages ?? [];
   const fragments = spec.fragments ?? [];
   const notes = spec.notes ?? [];
   const gap = sequenceGap(participants.length);
