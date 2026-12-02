@@ -1840,3 +1840,8 @@ pada file yang diubah hanya menyisakan 3 error lama di `page.tsx` (sudah ada di 
 
 **Belum diuji:** alur nyata di browser dengan login dan AI (kunci AI hanya di server). Perlu dicoba setelah deploy:
 satu diagram besar (melewati batas), satu gambar referensi, dan satu class diagram mode langsung.
+
+**Keputusan pemilik 2026-12-02 (setelah U1):** urutan tetap **U3 dulu, lalu U2** ("oke tapi compact dulu").
+U1 belum di-merge/deploy; U3 dikerjakan di branch baru yang dipotong dari `fix/uml-u1-error-dan-batas`
+(U3 memakai `limits.ts` dari U1). Status permintaan awal pemilik: chat AI, input kode/ZIP/dokumen, rencana diagram
+dulu, dan banyak diagram sekaligus = U2 (belum); teks besar dan pemecahan gambar = U3 (belum masuk aplikasi).
