@@ -274,6 +274,30 @@ function validationErrorsToQuestions(errors: string[], diagramType: DiagramType)
   return questions;
 }
 
+const STRUCTURAL_SCHEMA_GUIDE = (): string[] => [
+  'Schema class/state/erd/component/deployment: {"needsClarification":false,"title":"...","elements":[{"id":"e1","name":"Nama","kind":"class|state|initial|final|entity|component|interface|device|execution|artifact","attributes":["- id: int"],"operations":["+ simpan(): void"],"stereotype":"opsional","parent":"id-container-opsional"}],"relations":[{"from":"e1","to":"e2","label":"...","kind":"association|inheritance|realization|aggregation|composition|dependency|transition|communication","fromCardinality":"1","toCardinality":"0..*"}]}.',
+  "- Class: class dengan kompartemen atribut/operasi; inheritance/realization panah menuju induk/interface, composition/aggregation diamond di from (pemilik). ERD: entity dengan PK/FK di attributes dan cardinality pada relasi association.",
+  "- State: kind initial/state/final; tepat satu initial dan minimal satu final, initial punya koneksi keluar, final tidak punya koneksi keluar. Relasi transition boleh self-loop; label event [guard] / action.",
+  "- Component: kind component/interface dan relasi dependency/realization/association. Deployment: kind device/execution/artifact; parent mengacu container device/execution, relasi communication/dependency. Jangan buat siklus containment.",
+  `- Diagram struktural maksimal ${UML_LIMITS.elements} elemen, ${UML_LIMITS.relations} relasi, dan ${UML_LIMITS.members} atribut/operasi per elemen. Gunakan hanya schema untuk tipe yang diminta, bukan steps flowchart atau participants sequence.`,
+];
+
+const BEHAVIORAL_SCHEMA_GUIDE = (): string[] => [
+  "Schema flowchart/activity: {\"needsClarification\":false,\"title\":\"...\",\"lanes\":[\"Pengguna\",\"Sistem\"],\"steps\":[{\"id\":\"s1\",\"lane\":\"Pengguna\",\"type\":\"start\",\"text\":\"Mulai\",\"next\":\"s2\"},{\"id\":\"s2\",\"lane\":\"Pengguna\",\"type\":\"activity|process|decision|end\",\"text\":\"...\",\"next\":\"s3\",\"yes\":\"s4\",\"no\":\"s5\"}]}.",
+  "Schema usecase: {\"needsClarification\":false,\"title\":\"...\",\"actors\":[{\"id\":\"a1\",\"name\":\"Admin\",\"side\":\"left\"}],\"usecases\":[{\"id\":\"u1\",\"text\":\"Kelola data\",\"actors\":[\"a1\"]}]}.",
+  "Schema sequence: {\"needsClarification\":false,\"title\":\"...\",\"participants\":[{\"id\":\"user\",\"name\":\"Pengguna\"},{\"id\":\"system\",\"name\":\"Sistem\"}],\"messages\":[{\"from\":\"user\",\"to\":\"system\",\"text\":\"Kirim permintaan\"},{\"from\":\"system\",\"to\":\"user\",\"text\":\"Kirim respons\",\"return\":true}]}.",
+  "Aturan ketat per tipe:",
+  "- Flowchart/activity wajib punya tepat satu start dan minimal satu end. Decision wajib punya cabang yes dan no yang berbeda.",
+  `- Flowchart/activity maksimal ${UML_LIMITS.flowSteps} langkah (termasuk start/end) dan ${UML_LIMITS.lanes} lane.`,
+  "- Activity pakai lane konsisten dan alur login/CRUD/transaksi harus terlihat natural: input -> validasi -> keputusan -> hasil.",
+  `- Use case harus memakai aktor nyata dan use case berbentuk kata kerja; maksimal ${UML_LIMITS.actors} aktor dan ${UML_LIMITS.usecases} use case.`,
+  `- Sequence gunakan 2-${UML_LIMITS.participants} participant dan 4-${UML_LIMITS.messages} message berurutan; kind message boleh sync, async, return, create, destroy. Self-message diperbolehkan untuk sync/async.`,
+  "- Participant punya kind opsional: participant/actor/boundary/control/entity/database. Pesan tanpa kind dianggap sync; return:true dari schema lama tetap diterima.",
+  'Schema sequence tambahan opsional: "activations":[{"participant":"system","from":1,"to":4,"depth":0}], "fragments":[{"kind":"alt","from":1,"to":4,"participants":["user","system"],"operands":[{"from":1,"guard":"valid"},{"from":3,"guard":"tidak valid"}]}], "notes":[{"kind":"note","text":"Validasi sesi","after":0,"participants":["system"]},{"kind":"ref","text":"Autentikasi","after":4,"participants":["user","system"]}].',
+  "- Semua from/to activation/fragment dan from operand adalah nomor pesan inklusif mulai 1; after note/ref 0 sebelum pesan pertama. Operand pertama dimulai di from fragment. Fragment harus terpisah atau bersarang, tidak saling memotong. Jangan hasilkan koordinat render.",
+  "- Create harus menjadi interaksi pertama participant tujuan; destroy harus interaksi terakhirnya. Activation participant baru mulai setelah pesan create. Gunakan simbol tambahan hanya bila diperlukan konteks, bukan memaksa semuanya.",
+];
+
 export function buildStrictSystemPrompt(
   diagramType: DiagramType,
   mode: GenerationMode,
@@ -323,32 +347,10 @@ export function buildStrictSystemPrompt(
   if (!askFirst && isStructuralType(diagramType)) {
     // Dulu schema struktural hanya ada di mode tanya dulu, sehingga mode langsung (bawaan) membuat class/ERD/state/
     // component/deployment tanpa schema dan sering gagal validasi.
-    base.push(
-      'Schema class/state/erd/component/deployment: {"needsClarification":false,"title":"...","elements":[{"id":"e1","name":"Nama","kind":"class|state|initial|final|entity|component|interface|device|execution|artifact","attributes":["- id: int"],"operations":["+ simpan(): void"],"stereotype":"opsional","parent":"id-container-opsional"}],"relations":[{"from":"e1","to":"e2","label":"...","kind":"association|inheritance|realization|aggregation|composition|dependency|transition|communication","fromCardinality":"1","toCardinality":"0..*"}]}.',
-      "- Class: class dengan kompartemen atribut/operasi; inheritance/realization panah menuju induk/interface, composition/aggregation diamond di from (pemilik). ERD: entity dengan PK/FK di attributes dan cardinality pada relasi association.",
-      "- State: kind initial/state/final; tepat satu initial dan minimal satu final, initial punya koneksi keluar, final tidak punya koneksi keluar. Relasi transition boleh self-loop; label event [guard] / action.",
-      "- Component: kind component/interface dan relasi dependency/realization/association. Deployment: kind device/execution/artifact; parent mengacu container device/execution, relasi communication/dependency. Jangan buat siklus containment.",
-      `- Diagram struktural maksimal ${UML_LIMITS.elements} elemen, ${UML_LIMITS.relations} relasi, dan ${UML_LIMITS.members} atribut/operasi per elemen. Gunakan hanya schema untuk tipe yang diminta, bukan steps flowchart atau participants sequence.`,
-    );
+    base.push(...STRUCTURAL_SCHEMA_GUIDE());
   }
 
-  if (!askFirst && !isStructuralType(diagramType)) {
-    base.push(
-      "Schema flowchart/activity: {\"needsClarification\":false,\"title\":\"...\",\"lanes\":[\"Pengguna\",\"Sistem\"],\"steps\":[{\"id\":\"s1\",\"lane\":\"Pengguna\",\"type\":\"start\",\"text\":\"Mulai\",\"next\":\"s2\"},{\"id\":\"s2\",\"lane\":\"Pengguna\",\"type\":\"activity|process|decision|end\",\"text\":\"...\",\"next\":\"s3\",\"yes\":\"s4\",\"no\":\"s5\"}]}.",
-      "Schema usecase: {\"needsClarification\":false,\"title\":\"...\",\"actors\":[{\"id\":\"a1\",\"name\":\"Admin\",\"side\":\"left\"}],\"usecases\":[{\"id\":\"u1\",\"text\":\"Kelola data\",\"actors\":[\"a1\"]}]}.",
-      "Schema sequence: {\"needsClarification\":false,\"title\":\"...\",\"participants\":[{\"id\":\"user\",\"name\":\"Pengguna\"},{\"id\":\"system\",\"name\":\"Sistem\"}],\"messages\":[{\"from\":\"user\",\"to\":\"system\",\"text\":\"Kirim permintaan\"},{\"from\":\"system\",\"to\":\"user\",\"text\":\"Kirim respons\",\"return\":true}]}.",
-      "Aturan ketat per tipe:",
-      "- Flowchart/activity wajib punya tepat satu start dan minimal satu end. Decision wajib punya cabang yes dan no yang berbeda.",
-      `- Flowchart/activity maksimal ${UML_LIMITS.flowSteps} langkah (termasuk start/end) dan ${UML_LIMITS.lanes} lane.`,
-      "- Activity pakai lane konsisten dan alur login/CRUD/transaksi harus terlihat natural: input -> validasi -> keputusan -> hasil.",
-      `- Use case harus memakai aktor nyata dan use case berbentuk kata kerja; maksimal ${UML_LIMITS.actors} aktor dan ${UML_LIMITS.usecases} use case.`,
-      `- Sequence gunakan 2-${UML_LIMITS.participants} participant dan 4-${UML_LIMITS.messages} message berurutan; kind message boleh sync, async, return, create, destroy. Self-message diperbolehkan untuk sync/async.`,
-      "- Participant punya kind opsional: participant/actor/boundary/control/entity/database. Pesan tanpa kind dianggap sync; return:true dari schema lama tetap diterima.",
-      'Schema sequence tambahan opsional: "activations":[{"participant":"system","from":1,"to":4,"depth":0}], "fragments":[{"kind":"alt","from":1,"to":4,"participants":["user","system"],"operands":[{"from":1,"guard":"valid"},{"from":3,"guard":"tidak valid"}]}], "notes":[{"kind":"note","text":"Validasi sesi","after":0,"participants":["system"]},{"kind":"ref","text":"Autentikasi","after":4,"participants":["user","system"]}].',
-      "- Semua from/to activation/fragment dan from operand adalah nomor pesan inklusif mulai 1; after note/ref 0 sebelum pesan pertama. Operand pertama dimulai di from fragment. Fragment harus terpisah atau bersarang, tidak saling memotong. Jangan hasilkan koordinat render.",
-      "- Create harus menjadi interaksi pertama participant tujuan; destroy harus interaksi terakhirnya. Activation participant baru mulai setelah pesan create. Gunakan simbol tambahan hanya bila diperlukan konteks, bukan memaksa semuanya.",
-    );
-  }
+  if (!askFirst && !isStructuralType(diagramType)) base.push(...BEHAVIORAL_SCHEMA_GUIDE());
 
   if (scenarioHints.length) {
     base.push("Petunjuk domain:", ...scenarioHints.map((item) => `- ${item}`));
@@ -586,6 +588,21 @@ function prepareDiagram(
     warnings: Array.from(new Set([...specValidation.warnings, ...renderValidation.warnings])),
   };
   return { data, validation };
+}
+
+/**
+ * Spec dari AI (chat Diagram, U2) → diagram tersusun + hasil validasi, tanpa memanggil AI lagi.
+ * Kesalahan dikembalikan ke AI agar diperbaiki dan dijelaskan ke pengguna.
+ */
+export function buildDiagramFromSpec(value: unknown, diagramType: DiagramType, title: string) {
+  const parsed = parseCompactSpec(value);
+  const spec = normalizeSpec({ ...parsed, title: parsed.title || title }, diagramType, title, null);
+  return { spec, ...prepareDiagram(spec, diagramType, title) };
+}
+
+/** Panduan schema spec per kelompok tipe (dipakai prompt generator dan chat Diagram). */
+export function umlSchemaGuide(group: "structural" | "behavioral"): string[] {
+  return group === "structural" ? STRUCTURAL_SCHEMA_GUIDE() : BEHAVIORAL_SCHEMA_GUIDE();
 }
 
 // ---------------------------------------------------------------------------

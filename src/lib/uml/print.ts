@@ -101,6 +101,20 @@ type Relation = NonNullable<StructureSpec["relations"]>[number];
 /** Susun ulang spec dari diagram tersimpan (use case dan struktural) agar bisa dipecah per kelompok. */
 export function diagramToCompactSpec(nodes: DiagramNode[], edges: DiagramEdge[], type: DiagramType): CompactSpec | null {
   if (type === "sequence") return diagramToSequenceSpec(nodes, edges);
+  if (type === "flowchart" || type === "activity") {
+    const steps = nodes.filter((n) => ["start", "end", "process", "activity", "decision"].includes(n.type)).map((n) => {
+      const out = edges.filter((e) => e.fromId === n.id);
+      const yes = out.find((e) => /^(ya|yes)$/i.test((e.label || "").trim()));
+      const no = out.find((e) => /^(tidak|no)$/i.test((e.label || "").trim()));
+      const next = out.find((e) => e !== yes && e !== no);
+      return {
+        id: n.id, type: n.type as "start" | "end" | "process" | "activity" | "decision", text: n.text, lane: n.lane,
+        ...(n.type === "decision" ? { yes: yes?.toId ?? n.yes, no: no?.toId ?? n.no } : { next: next?.toId }),
+      };
+    });
+    const lanes = Array.from(new Set(nodes.map((n) => n.lane).filter((l): l is string => Boolean(l))));
+    return { steps, ...(lanes.length > 1 ? { lanes } : {}) };
+  }
   if (type === "usecase") {
     const actors = nodes.filter((n) => n.type === "actor");
     const actorIds = new Set(actors.map((a) => a.id));

@@ -14,7 +14,7 @@ export interface AgentEvent { t: string; text: string; level?: "info" | "warn" |
 export interface AgentAttachment { fileId: string; name: string; url: string; size: number }
 export interface AgentRunPublic {
   id: string;
-  kind: "laporan" | "tugas" | "presentasi";
+  kind: "laporan" | "tugas" | "presentasi" | "diagram";
   sessionId: string;
   status: AgentRunStatus;
   stepCount: number;
