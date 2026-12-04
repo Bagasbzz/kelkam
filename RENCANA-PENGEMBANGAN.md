@@ -1784,7 +1784,7 @@ Pemilik: "oke bisa eksekusi tapi compact dulu" → aturan cetak dikunci (K32), i
   keterangan "bagian n dari m") → **U2** (chat AI Diagram). Commit per tahap di branch terpisah, minta persetujuan
   pemilik sebelum merge.
 
-### 36.5 U1 dikerjakan (2026-12-02, branch `fix/uml-u1-error-dan-batas`, menunggu persetujuan merge)
+### 36.5 U1 dikerjakan (2026-12-02, branch `fix/uml-u1-error-dan-batas`, DIGABUNG ke main 2026-12-04 atas persetujuan pemilik)
 
 **1. Pesan gagal spesifik** (`src/lib/uml/pipeline.ts`)
 - `streamChat` membaca `finish_reason`. Jawaban dibaca lewat `parseModelSpec`: bila JSON tidak utuh, objek yang sudah
@@ -1846,7 +1846,7 @@ U1 belum di-merge/deploy; U3 dikerjakan di branch baru yang dipotong dari `fix/u
 (U3 memakai `limits.ts` dari U1). Status permintaan awal pemilik: chat AI, input kode/ZIP/dokumen, rencana diagram
 dulu, dan banyak diagram sekaligus = U2 (belum); teks besar dan pemecahan gambar = U3 (belum masuk aplikasi).
 
-### 36.6 U3 dikerjakan (2026-12-04, branch `feat/uml-u3-aturan-cetak` dari branch U1, menunggu persetujuan merge)
+### 36.6 U3 dikerjakan (2026-12-04, branch `feat/uml-u3-aturan-cetak` dari branch U1, DIGABUNG ke main 2026-12-04 atas persetujuan pemilik)
 
 **1. Prototipe cetak masuk ke `src/lib/uml`** (digabung 3 arah dengan perubahan U1, tanpa membuang perbaikan U1)
 - Tema cetak (font besar, tata letak padat), penempat label/kardinalitas dan audit kerapian (`scene.ts`), cek ukuran
@@ -1882,7 +1882,7 @@ dibulatkan). `npm test` 431/431 lulus, `tsc --noEmit` bersih, eslint hanya 3 err
 - "Pratinjau cetak A4" di kanvas belum dibuat; gambar diagram di Presentasi masih satu gambar utuh (slide, bukan A4).
 - Rencana per modul oleh AI (sequence 4–5 peserta) ikut U2.
 
-### 36.7 U2 dikerjakan (2026-12-04, branch `feat/uml-u2-chat-ai` dari branch U3, menunggu persetujuan merge)
+### 36.7 U2 dikerjakan (2026-12-04, branch `feat/uml-u2-chat-ai` dari branch U3, DIGABUNG ke main 2026-12-04 atas persetujuan pemilik)
 
 Izin pemilik 2026-12-04: `engine.ts` boleh diubah **minimal** (tambah jenis run `diagram` dan pemuatan driver-nya).
 Bagian lain mesin tidak diubah.
@@ -1921,7 +1921,7 @@ Bagian lain mesin tidak diubah.
 **Uji:** `scripts/diagram-chat.test.ts` (6 tes: semua contoh lolos `buildDiagramFromSpec`, spec rusak ditolak dengan
 daftar masalah, spec dari diagram tersimpan bisa dibangun ulang, batas rencana/versi, teks panjang). Belum dicoba di
 browser (perlu login) dan belum ada panggilan AI sungguhan.
-## 37. Chat: teks panjang menjadi lampiran .txt (permintaan pemilik 2026-12-04, DIKERJAKAN, branch `fix/chat-teks-panjang`)
+## 37. Chat: teks panjang menjadi lampiran .txt (permintaan pemilik 2026-12-04, DIKERJAKAN, branch `fix/chat-teks-panjang` DIGABUNG ke main 2026-12-04)
 
 Masalah: chat Laporan menolak pesan panjang ("Pesan terlalu panjang", batas server 8.000 karakter); Presentasi memotong
 diam-diam di 4.000; Tugas dibatasi 6.000. Pemilik meminta perilaku seperti ChatGPT/Claude: tanpa batas kirim.
