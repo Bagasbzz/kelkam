@@ -5,8 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
-import { isDiagramType, type DiagramEdge, type DiagramNode, type DiagramType } from "@/lib/types/diagram";
-import { validateDiagramData } from "@/lib/uml/diagram-guard";
+import { isDiagramType, type DiagramType } from "@/lib/types/diagram";
 import {
   blankEnvelope, DiagramProjectError, diagramDataSchema, MAX_CHAT_CONTENT, MAX_CHAT_MESSAGES, MAX_DIAGRAM_JSON, MAX_DIAGRAM_MATERIALS,
   MAX_DIAGRAMS, planInputSchema, pushVersion, readEnvelope,
@@ -169,8 +168,7 @@ export async function saveUserDiagram(ownerId: string, projectId: string, input:
   const type = input.type;
   const data = checkData(input.data);
   if (!data) throw new DiagramProjectError(413, "Data diagram tidak valid atau terlalu besar.");
-  const validation = validateDiagramData(data.nodes as DiagramNode[], data.edges as DiagramEdge[], type);
-  if (data.nodes.length && !validation.ok) throw new DiagramProjectError(422, `Diagram belum valid: ${validation.errors.slice(0, 3).join(" ")}`);
+  // Draf edit manual boleh belum lolos pemeriksaan (pengguna sedang menggambar); pemeriksaan dilakukan saat ekspor/persetujuan.
   return prisma.$transaction(async (tx) => {
     const state = await locked(tx, ownerId, projectId);
     const now = nowIso();

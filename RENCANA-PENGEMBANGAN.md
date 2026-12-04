@@ -1558,7 +1558,7 @@ baru tanpa slide demo). Tanpa panggilan API sungguhan.
 **Belum dikerjakan (perlu persetujuan):** P4 keandalan (buang `commit_deck` dari tools chat, dll.), P5 pesan error
 dan "Coba lagi", P6 uji animasi per preset di PowerPoint.
 
-## 36. Diagram (`/uml-builder`): audit, chat AI, dan keterbacaan saat dicetak (permintaan 2026-12-01; U1 DIKERJAKAN 2026-12-02, U3 DIKERJAKAN 2026-12-04, U2 menyusul)
+## 36. Diagram (`/uml-builder`): audit, chat AI, dan keterbacaan saat dicetak (permintaan 2026-12-01; U1 DIKERJAKAN 2026-12-02, U3 DIKERJAKAN 2026-12-04, U2 DIKERJAKAN 2026-12-04)
 
 **Permintaan pemilik:**
 - AI pembuat diagram sering gagal dan notifikasinya tidak menjelaskan masalah yang sebenarnya.
@@ -1881,6 +1881,46 @@ dibulatkan). `npm test` 431/431 lulus, `tsc --noEmit` bersih, eslint hanya 3 err
 - Belum dicoba di browser (perlu login): tampilan editor, unduh PNG, dan ekspor DOCX Laporan dengan diagram besar.
 - "Pratinjau cetak A4" di kanvas belum dibuat; gambar diagram di Presentasi masih satu gambar utuh (slide, bukan A4).
 - Rencana per modul oleh AI (sequence 4–5 peserta) ikut U2.
+
+### 36.7 U2 dikerjakan (2026-12-04, branch `feat/uml-u2-chat-ai` dari branch U3, menunggu persetujuan merge)
+
+Izin pemilik 2026-12-04: `engine.ts` boleh diubah **minimal** (tambah jenis run `diagram` dan pemuatan driver-nya).
+Bagian lain mesin tidak diubah.
+
+**Server**
+- `src/lib/server/diagram/state.ts`: proyek Diagram di `projects.metadata` (kind `diagram`, tanpa tabel baru): daftar
+  diagram (maks. 24, tiap diagram menyimpan 5 versi lama), rencana (maks. 12 butir), bahan (maks. 12), chat (60 pesan).
+- `repository.ts`: semua tulis memakai kunci baris; tulisan AI hanya diterima bila klaim run masih sah. Simpan edit manual
+  menerima draf yang belum lolos pemeriksaan (pemeriksaan tetap saat ekspor/persetujuan). Versi dibuat saat sumber
+  berganti (AI ↔ manual) dan saat AI merevisi; versi bisa dipulihkan (versi sekarang ikut masuk riwayat).
+- `assistant.ts` (driver `diagram`): tool `askUser`, `proposePlan` (kartu rencana), `readDiagram` (spec ringkas dari
+  isi terakhir, termasuk edit manual), `writeDiagram` (satu diagram; divalidasi `buildDiagramFromSpec`, kesalahan
+  dikembalikan ke AI; hasil memberi tahu bila saat dicetak dipecah), dan tool bahan Laporan (daftar/baca/lihat gambar).
+  Sequence di chat dibatasi 5 peserta (K32). Satu diagram gagal dilewati, sisanya tetap dibuat; maks. ±6 per giliran.
+- Rute `/api/diagram` (daftar/buat), `/api/diagram/[id]` (baca/ganti nama/hapus), `chat`, `run`, `materials`,
+  `diagrams` (simpan/hapus), `restore`. Batas laju `diagram:*`.
+
+**Tampilan** (`/uml-builder`)
+- Modal "AI UML Assistant", mode Langsung/Tanya Dulu, pembaca gambar lama, dan overlay progres lama dibuang. Tombol AI
+  membuka panel chat di kanan (`DiagramChatPanel`): riwayat chat, pilihan jawaban, kartu rencana dengan status per
+  diagram, progres run, lampiran (kode, ZIP, DOCX/PDF, gambar, teks panjang → .txt), daftar bahan.
+- Baris tab di atas kanvas: pilih/buat/ganti nama/hapus proyek, tab per diagram, riwayat versi. Jenis diagram baru dibuat
+  lewat pilihan "Jenis Diagram". Diagram baru dari AI langsung dibuka; diagram yang sedang dibuka dimuat ulang bila AI
+  merevisinya (kecuali ada edit manual yang belum tersimpan).
+- "Simpan Proyek" diganti simpan otomatis ke server (1,5 dtk setelah edit). Diagram lama di localStorage dipindah
+  sekali ke proyek "Proyek Diagram" (atau "Diagram lama dari perangkat ini" bila sudah ada proyek).
+- Diagram dari Laporan (prefill) tetap tampil dan tidak disimpan otomatis; kaitan "Setujui ke Laporan" tetap ada saat
+  pengguna membuka tab lain (diagram di tab itu yang dikirim).
+
+**Berbeda dari usulan 36.2 (keputusan pelaksanaan, perlu diketahui pemilik):**
+- Panel chat di kanan sebagai laci (kanvas tetap lebar), bukan kolom kiri.
+- Rencana diubah lewat chat (belum ada kotak centang); "Coba lagi" diketik di chat, belum berupa tombol.
+- **Belum dikerjakan:** `<<include>>`/`<<extend>>`, batas sistem (use case), dan fork/join (activity) yang dibuat AI.
+  Format spec saat ini belum mendukungnya; perlu perubahan pipeline + tata letak + aturan cetak tersendiri.
+
+**Uji:** `scripts/diagram-chat.test.ts` (6 tes: semua contoh lolos `buildDiagramFromSpec`, spec rusak ditolak dengan
+daftar masalah, spec dari diagram tersimpan bisa dibangun ulang, batas rencana/versi, teks panjang). Belum dicoba di
+browser (perlu login) dan belum ada panggilan AI sungguhan.
 ## 37. Chat: teks panjang menjadi lampiran .txt (permintaan pemilik 2026-12-04, DIKERJAKAN, branch `fix/chat-teks-panjang`)
 
 Masalah: chat Laporan menolak pesan panjang ("Pesan terlalu panjang", batas server 8.000 karakter); Presentasi memotong
