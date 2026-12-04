@@ -74,11 +74,16 @@ export function measureText(text: string, fontSize: number, bold = false): numbe
  * (tanda font perlu diperkecil). `true` → kata dipotong per karakter.
  */
 export function wrapToWidth(text: string, maxWidth: number, fontSize: number, breakWords: boolean, bold = false): string[] | null {
-  const words = text.split(/\s+/).filter(Boolean);
+  // Prototipe cetak: nama camelCase boleh putus di huruf kapital (PengaduanController → Pengaduan / Controller).
+  const ZW = "​";
+  const words = text.split(/\s+/).filter(Boolean)
+    .flatMap((w) => w.replace(/([a-z])([A-Z])/g, `$1${ZW}$2`).split(ZW).map((part, i) => (i === 0 ? part : ZW + part)));
   const lines: string[] = [];
   let line = "";
-  for (const word of words) {
-    const candidate = line ? `${line} ${word}` : word;
+  for (const raw of words) {
+    const glued = raw.startsWith(ZW);
+    const word = glued ? raw.slice(1) : raw;
+    const candidate = line ? (glued ? `${line}${word}` : `${line} ${word}`) : word;
     if (measureText(candidate, fontSize, bold) <= maxWidth) {
       line = candidate;
       continue;
@@ -215,6 +220,7 @@ export function fitBoxFor(type: string, width: number, height: number): FitBox |
     case "start":
     case "end":
     case "usecase":
+    case "connector":
       return { shape: "ellipse", width, height, padX: 6, padY: 4 };
     case "decision":
       return { shape: "diamond", width, height, padX: 4, padY: 3 };

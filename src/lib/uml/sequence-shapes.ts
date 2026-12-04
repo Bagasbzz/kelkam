@@ -40,7 +40,7 @@ export function sequenceShapes(node: DiagramNode, color = INK, strokeWidth = NOD
       if (kind === "entity") add("line", { x1: cx - 17, y1: y + 33, x2: cx + 17, y2: y + 33, ...stroke });
     }
     const labelH = plain ? header : header - 36;
-    const fitted = fitText(node.text, { shape: "rect", width: w, height: labelH, padX: 6, padY: 2, bold: true }, plain ? 20 : 16);
+    const fitted = fitText(node.text, { shape: "rect", width: w, height: labelH, padX: 6, padY: 2, bold: true }, plain ? 24 : 22);
     fitted.lines.forEach((line, i) => text(line, cx, y + (plain ? header / 2 : 36 + labelH / 2) + (i - (fitted.lines.length - 1) / 2) * fitted.lineHeight, fitted.fontSize));
     add("line", { x1: cx, y1: y + header, x2: cx, y2: y + h, ...stroke, strokeWidth: LIFELINE_STROKE_WIDTH, strokeDasharray: LIFELINE_DASH });
     if (node.destroyed) add("path", { d: `M ${cx - DESTROY_SIZE} ${y + h - DESTROY_SIZE} L ${cx + DESTROY_SIZE} ${y + h + DESTROY_SIZE} M ${cx - DESTROY_SIZE} ${y + h + DESTROY_SIZE} L ${cx + DESTROY_SIZE} ${y + h - DESTROY_SIZE}`, ...stroke, strokeWidth: 2.5 });
@@ -51,17 +51,17 @@ export function sequenceShapes(node: DiagramNode, color = INK, strokeWidth = NOD
     return shapes;
   }
   if (node.type === "fragment" || node.type === "ref") {
-    const tagWidth = node.type === "ref" ? 44 : Math.max(44, (node.fragmentKind?.length ?? 3) * 9 + 14);
+    const tagWidth = node.type === "ref" ? 44 : Math.max(44, (node.fragmentKind?.length ?? 3) * 12 + 16);
     add("rect", { x, y, width: w, height: h, ...stroke, fill: node.type === "ref" ? "white" : "none" });
     add("path", { d: `M ${x} ${y} H ${x + tagWidth} V ${y + FRAGMENT_TAG_HEIGHT - 6} L ${x + tagWidth - 6} ${y + FRAGMENT_TAG_HEIGHT} H ${x} Z`, ...stroke, fill: "white" });
-    text(node.type === "ref" ? "ref" : node.fragmentKind ?? "alt", x + tagWidth / 2 - 2, y + 11, FRAGMENT_FONT);
+    text(node.type === "ref" ? "ref" : node.fragmentKind ?? "alt", x + tagWidth / 2 - 2, y + 13, FRAGMENT_FONT);
     if (node.type === "fragment") {
       (node.operands ?? []).forEach((o, i) => {
         const oy = o.y + (node.offsetY ?? 0);
         if (i > 0) add("line", { x1: x, x2: x + w, y1: oy, y2: oy, ...stroke, strokeDasharray: FRAGMENT_DASH });
         const guard = o.guard.replace(/^\[|\]$/g, "");
         const lines = wrapLabel(`[${guard}]`, w - 20, FRAGMENT_FONT);
-        lines.forEach((line, j) => text(line, x + 10, oy + 12 + j * 17, FRAGMENT_FONT, "start", 500));
+        lines.forEach((line, j) => { text(line, x + 10, oy + 14 + j * FRAGMENT_FONT * 1.2, FRAGMENT_FONT, "start", 500); shapes[shapes.length - 1].attrs.dataK = "line"; });
       });
       return shapes;
     }

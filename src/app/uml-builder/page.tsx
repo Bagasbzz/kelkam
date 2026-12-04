@@ -11,13 +11,19 @@ import DiagramCanvas from '@/components/diagram/DiagramCanvas';
 import SequenceControls from '@/components/diagram/SequenceControls';
 import { isSequenceNode } from '@/lib/uml/sequence';
 import styles from './uml.module.css';
-import { Zap, CheckCircle2, Square, HelpCircle, BrainCircuit, X, Upload, Loader2 } from 'lucide-react';
-import { autoLayoutDiagram, validateDiagramData, inferDiagramTypeFromPrompt } from '@/lib/uml/diagram-guard';
+import { Zap, CheckCircle2, Square, HelpCircle, BrainCircuit, X } from 'lucide-react';
+import { autoLayoutDiagram, validateDiagramData } from '@/lib/uml/diagram-guard';
 import { fitTerminators, lifelineWidth, nodeSizeFor, wrapTerminatorText } from '@/lib/uml/node-size';
 import { LANE_WIDTH, resolveLaneWidth, sequenceGap } from '@/lib/uml/theme';
+import { renderDiagramForPrint } from '@/lib/uml/print';
 import { authenticatedFetch } from "@/components/AuthProvider";
 import { advanceArtifact } from '@/lib/studio/engine';
 import { loadStudioWorkspace, saveStudioWorkspace } from '@/lib/studio/project-store';
+import DiagramChatPanel from '@/components/diagram/DiagramChatPanel';
+import {
+  createDiagramProject, deleteDiagramProject, deleteDiagramTab, getDiagramProject, listDiagramProjects, renameDiagramProject,
+  restoreDiagramVersion, saveDiagram, type DiagramProject, type DiagramProjectSummary, type DiagramTab,
+} from '@/lib/client/diagram-api';
 
 interface DiagramMeta {
   title?: string;
@@ -42,55 +48,12 @@ interface DiagramMeta {
   };
 }
 
-interface UmlApiPayload {
-  success?: boolean;
-  needsClarification?: boolean;
-  error?: string;
-  clarification?: string;
-  clarificationQuestions?: string[];
-  qualityNotes?: string[];
-  analysisSummary?: string;
-  data?: {
-    nodes?: unknown;
-    edges?: unknown;
-    lanes?: unknown;
-    title?: string;
-  };
-  spec?: {
-    lanes?: unknown;
-    title?: string;
-  };
-  validation?: {
-    errors?: unknown;
-    warnings?: unknown;
-  };
-}
-
 interface LegacyReportDiagram {
   id: string;
   title?: string;
   caption?: string;
   [key: string]: unknown;
 }
-
-const supportedNodeTypes = new Set<NodeType>([
-  'start',
-  'end',
-  'process',
-  'decision',
-  'actor',
-  'usecase',
-  'system',
-  'activity',
-  'fork',
-  'join',
-  'lifeline',
-  'activation',
-  'fragment',
-  'note',
-  'ref',
-  'class', 'state', 'initial', 'final', 'entity', 'component', 'interface', 'device', 'execution', 'artifact',
-]);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -100,95 +63,27 @@ const isLegacyReportDiagram = (value: unknown): value is LegacyReportDiagram => 
   isRecord(value) && typeof value.id === 'string'
 );
 
-const stringList = (value: unknown) => (
-  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0) : []
-);
+const LEGACY_STORAGE_KEY = 'uml-diagram-projects-v2';
+const MIGRATED_KEY = 'uml-diagram-migrated-v1';
+const LAST_PROJECT_KEY = 'uml-diagram-last-project';
 
-async function readUmlApiPayload(response: Response): Promise<UmlApiPayload> {
-  const raw = await response.text();
-  if (!raw) return { success: false, error: `Server mengembalikan respons kosong (${response.status}).` };
+const diagramTypeLabel = (type: DiagramType) => (type === 'erd' ? 'ERD' : `${type.charAt(0).toUpperCase()}${type.slice(1)} Diagram`);
+
+/** Diagram lama per jenis di localStorage (sebelum U2), untuk dipindah sekali ke proyek di server. */
+function readLegacyDiagrams(): Array<{ type: DiagramType; title: string; data: { nodes: DiagramNode[]; edges: DiagramEdge[]; lanes: string[] } }> {
   try {
-    const parsed: unknown = JSON.parse(raw);
-    return isRecord(parsed) ? parsed as UmlApiPayload : { success: false, error: 'Format respons server tidak valid.' };
+    const parsed: unknown = JSON.parse(localStorage.getItem(LEGACY_STORAGE_KEY) || 'null');
+    if (!isRecord(parsed) || !isRecord(parsed.projects)) return [];
+    return Object.entries(parsed.projects).flatMap(([type, value]) => {
+      if (!isDiagramType(type) || !isRecord(value) || !Array.isArray(value.nodes) || !value.nodes.length) return [];
+      const nodes = fitTerminators(value.nodes as DiagramNode[]);
+      const edges = dropOrphanEdges(nodes, Array.isArray(value.edges) ? value.edges as DiagramEdge[] : []);
+      const lanes = Array.from(new Set(nodes.map((node) => node.lane).filter((lane): lane is string => !!lane)));
+      return [{ type, title: diagramTypeLabel(type), data: { nodes, edges, lanes } }];
+    });
   } catch {
-    // Body non-JSON (biasanya halaman error LiteSpeed/Passenger saat request diputus hosting).
-    const hint = response.status >= 500
-      ? 'Server memutus permintaan sebelum AI selesai. Coba lagi, persempit deskripsi, atau pakai mode "Tanya Dulu".'
-      : `Respons server tidak dapat dibaca (${response.status}).`;
-    return { success: false, error: hint };
+    return [];
   }
-}
-
-type UmlStreamEvent =
-  | { type: 'status'; text: string; phase: string }
-  | { type: 'partial'; data: UmlApiPayload['data']; count: number }
-  | { type: 'result'; status: number; payload: UmlApiPayload };
-
-/**
- * Baca respons NDJSON dari `/api/ai/generate-uml?stream=1`.
- * Kalau server tidak streaming (content-type JSON biasa), fallback ke payload tunggal.
- */
-async function readUmlStream(
-  response: Response,
-  onEvent: (event: UmlStreamEvent) => void,
-): Promise<{ status: number; payload: UmlApiPayload }> {
-  const contentType = response.headers.get('content-type') || '';
-  if (!response.body || !contentType.includes('ndjson')) {
-    return { status: response.status, payload: await readUmlApiPayload(response) };
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let final: { status: number; payload: UmlApiPayload } | null = null;
-  const handleLine = (line: string) => {
-    if (!line.trim()) return;
-    let event: unknown;
-    try { event = JSON.parse(line); } catch { return; }
-    if (!isRecord(event) || typeof event.type !== 'string') return;
-    if (event.type === 'result' && isRecord(event.payload)) {
-      final = { status: typeof event.status === 'number' ? event.status : 200, payload: event.payload as UmlApiPayload };
-      return;
-    }
-    onEvent(event as UmlStreamEvent);
-  };
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let newline = buffer.indexOf('\n');
-    while (newline >= 0) {
-      handleLine(buffer.slice(0, newline));
-      buffer = buffer.slice(newline + 1);
-      newline = buffer.indexOf('\n');
-    }
-  }
-  if (buffer.trim()) handleLine(buffer);
-  return final ?? { status: 502, payload: { success: false, error: 'Koneksi ke server terputus sebelum AI selesai. Coba lagi.' } };
-}
-
-function normalizeApiEdges(value: unknown): DiagramEdge[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter(isRecord).flatMap((edge, index) => {
-    const fromId = typeof edge.fromId === 'string' ? edge.fromId : '';
-    const toId = typeof edge.toId === 'string' ? edge.toId : '';
-    if (!fromId || !toId) return [];
-    const direction = edge.direction === 'right' || edge.direction === 'left' || edge.direction === 'bottom' || edge.direction === 'straight'
-      ? edge.direction
-      : undefined;
-    return [{
-      id: typeof edge.id === 'string' && edge.id ? edge.id : `edge-api-${index + 1}`,
-      fromId,
-      toId,
-      label: typeof edge.label === 'string' ? edge.label : undefined,
-      dashed: edge.dashed === true,
-      direction,
-      y: typeof edge.y === 'number' && Number.isFinite(edge.y) ? edge.y : undefined,
-      kind: edge.kind === 'sync' || edge.kind === 'async' || edge.kind === 'return' || edge.kind === 'create' || edge.kind === 'destroy' ? edge.kind : undefined,
-      relation: typeof edge.relation === 'string' ? edge.relation as DiagramEdge['relation'] : undefined,
-      fromCardinality: typeof edge.fromCardinality === 'string' ? edge.fromCardinality : undefined,
-      toCardinality: typeof edge.toCardinality === 'string' ? edge.toCardinality : undefined,
-    }];
-  });
 }
 
 /** Buang edge yang ujungnya tidak ada di daftar node (sisa dari proyek lain / stream yang terpotong). */
@@ -197,64 +92,7 @@ function dropOrphanEdges(nodes: DiagramNode[], edges: DiagramEdge[]): DiagramEdg
   return edges.filter((e) => ids.has(e.fromId) && ids.has(e.toId));
 }
 
-function normalizeApiNodes(
-  value: unknown,
-  diagramType: DiagramType,
-  wrapText: (text: string, maxCharsPerLine: number) => string[],
-): DiagramNode[] {
-  if (!Array.isArray(value)) return [];
-  const charsPerLine = diagramType === 'usecase' || diagramType === 'sequence' ? 18 : 20;
-  const records = value.filter(isRecord);
-  // Kepala lifeline tidak boleh lebih lebar dari jarak antar lifeline.
-  const lifelineCount = records.filter((node) => node.type === 'lifeline').length;
-  const lifelineMax = sequenceGap(lifelineCount) - 12;
-
-  return records.map((node, index) => {
-    const rawType = typeof node.type === 'string' ? node.type as NodeType : 'process';
-    const type = supportedNodeTypes.has(rawType) ? rawType : 'process';
-    const text = typeof node.text === 'string' ? node.text.trim().slice(0, 400) : '';
-    const isTerminator = type === 'start' || type === 'end';
-    const terminatorLabel = text || (type === 'start' ? 'Mulai' : 'Selesai');
-    const lines = isTerminator ? wrapTerminatorText(terminatorLabel) : wrapText(text, charsPerLine);
-    // Ukuran dari font target (theme) dengan aturan auto-fit yang sama dengan renderer.
-    let { width, height } = nodeSizeFor(type, isTerminator ? terminatorLabel : text || `Elemen ${index + 1}`);
-    if (type === 'lifeline') {
-      width = lifelineWidth(text, lifelineMax);
-      height = typeof node.height === 'number' && Number.isFinite(node.height) && node.height > 0 ? node.height : 420;
-    }
-    if ((isSequenceNode({ type }) && type !== 'lifeline') || isStructuralNode({ type } as DiagramNode)) {
-      width = typeof node.width === 'number' && Number.isFinite(node.width) && node.width > 0 ? node.width : width;
-      height = typeof node.height === 'number' && Number.isFinite(node.height) && node.height > 0 ? node.height : height;
-    }
-
-    return {
-      id: typeof node.id === 'string' && node.id ? node.id : `node-api-${index + 1}`,
-      type,
-      text: type === 'activation' ? '' : text || `Elemen ${index + 1}`,
-      lines: lines.length ? lines : [`Elemen ${index + 1}`],
-      width,
-      height,
-      x: typeof node.x === 'number' && Number.isFinite(node.x) ? node.x : 500,
-      y: typeof node.y === 'number' && Number.isFinite(node.y) ? node.y : 100,
-      lane: typeof node.lane === 'string' ? node.lane : undefined,
-      side: node.side === 'right' || node.side === 'center' ? node.side : node.side === 'left' ? 'left' : undefined,
-      yes: typeof node.yes === 'string' ? node.yes : undefined,
-      no: typeof node.no === 'string' ? node.no : undefined,
-      pinned: node.pinned === true,
-      participantKind: node.participantKind === 'actor' || node.participantKind === 'boundary' || node.participantKind === 'control' || node.participantKind === 'entity' || node.participantKind === 'database' ? node.participantKind : 'participant',
-      created: node.created === true,
-      destroyed: node.destroyed === true,
-      attachTo: Array.isArray(node.attachTo) ? node.attachTo.filter((value): value is string => typeof value === 'string') : undefined,
-      depth: typeof node.depth === 'number' ? node.depth : undefined,
-      fragmentKind: node.fragmentKind === 'alt' || node.fragmentKind === 'opt' || node.fragmentKind === 'loop' || node.fragmentKind === 'par' || node.fragmentKind === 'break' || node.fragmentKind === 'critical' ? node.fragmentKind : undefined,
-      operands: Array.isArray(node.operands) ? node.operands.filter(isRecord).map((operand) => ({ guard: typeof operand.guard === 'string' ? operand.guard : '', y: typeof operand.y === 'number' ? operand.y : 0 })) : undefined,
-      attributes: stringList(node.attributes),
-      operations: stringList(node.operations),
-      stereotype: typeof node.stereotype === 'string' ? node.stereotype : undefined,
-      parentId: typeof node.parentId === 'string' ? node.parentId : undefined,
-    };
-  });
-}
+const tabChip = (on: boolean): React.CSSProperties => ({ display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: 220, padding: '6px 10px', borderRadius: 8, border: `1px solid ${on ? '#4f46e5' : '#e2e8f0'}`, background: on ? '#eef2ff' : 'white', color: on ? '#3730a3' : '#334155', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' });
 
 const IconUndo = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>;
 const IconRedo = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"/></svg>;
@@ -289,39 +127,20 @@ export default function UMLBuilder() {
 
   const [toast, setToast] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
-  const [aiPrompt, setAiPrompt] = useState('');
-  const [aiClarification, setAiClarification] = useState('');
-  const [aiClarificationQuestions, setAiClarificationQuestions] = useState<string[]>([]);
-  const [aiClarificationAnswers, setAiClarificationAnswers] = useState<string[]>([]);
-  const [aiMode, setAiMode] = useState<'direct' | 'clarify'>('direct');
-  const [aiStatusText, setAiStatusText] = useState('');
-  const [aiElapsed, setAiElapsed] = useState(0);
-  const [aiPartialCount, setAiPartialCount] = useState(0);
-  const [aiError, setAiError] = useState('');
-  const [aiWarnings, setAiWarnings] = useState<string[]>([]);
-  const [isGeneratingAI, setIsGeneratingAI] = useState(false);
-  const [isAnalyzingImage, setIsAnalyzingImage] = useState(false);
-  const [umlReferenceImage, setUmlReferenceImage] = useState<File | null>(null);
-  const [isAiModalOpen, setIsAiModalOpen] = useState(false);
+  // Chat AI Diagram (U2): proyek di server, tab per diagram, simpan otomatis.
+  const [isChatOpen, setIsChatOpen] = useState(false);
+  const [chatPrefill, setChatPrefill] = useState('');
+  const [cloudProject, setCloudProject] = useState<DiagramProject | null>(null);
+  const [cloudProjects, setCloudProjects] = useState<DiagramProjectSummary[]>([]);
+  const [activeDiagramId, setActiveDiagramId] = useState<string | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<'loading' | 'ready' | 'saving' | 'saved' | 'error' | 'offline'>('loading');
+  /** Bertambah setiap edit manual; simpan otomatis hanya bila ada edit sejak diagram dimuat. */
+  const editCountRef = useRef(0);
+  /** id null = diagram baru yang belum tersimpan; null seluruhnya = tidak disimpan otomatis (mis. diagram dari Laporan). */
+  const loadedRef = useRef<{ id: string | null; updatedAt: string; editCount: number } | null>(null);
   const [diagramMeta, setDiagramMeta] = useState<DiagramMeta>({ lanes: [] });
   const [isApprovingToReport, setIsApprovingToReport] = useState(false);
-  const [isStorageHydrated, setIsStorageHydrated] = useState(false);
   const loadedPrefillRef = useRef(false);
-  const diagramTypeRef = useRef<DiagramType>(diagramType);
-  diagramTypeRef.current = diagramType;
-  // handleSwitchDiagram dideklarasikan di bawah; ref agar bisa dipakai dari handleGenerateAI.
-  const switchDiagramRef = useRef<(type: DiagramType) => void>(() => {});
-  const aiNeedsAnswers = aiClarificationQuestions.some((_, index) => !(aiClarificationAnswers[index] || '').trim());
-
-  // Stopwatch selama AI jalan, supaya user tahu waktu berjalan dan bukan hang.
-  useEffect(() => {
-    if (!isGeneratingAI) return;
-    const startedAt = Date.now();
-    setAiElapsed(0);
-    const timer = setInterval(() => setAiElapsed(Math.floor((Date.now() - startedAt) / 1000)), 500);
-    return () => clearInterval(timer);
-  }, [isGeneratingAI]);
-
   const wrapText = useCallback((text: string, maxCharsPerLine: number) => {
     const words = text.split(' ');
     const lines: string[] = [];
@@ -348,15 +167,6 @@ export default function UMLBuilder() {
     setTimeout(() => setToast(null), 3000);
   }, []);
 
-  const resetAiSession = useCallback(() => {
-    setAiClarification('');
-    setAiClarificationQuestions([]);
-    setAiClarificationAnswers([]);
-    setAiStatusText('');
-    setAiError('');
-    setAiWarnings([]);
-    setUmlReferenceImage(null);
-  }, []);
 
   const matchesDecisionLabel = useCallback((label: string | undefined, kind: 'yes' | 'no') => {
     const normalized = (label || '').trim().toLowerCase();
@@ -366,229 +176,14 @@ export default function UMLBuilder() {
   }, []);
 
   const saveToHistory = useCallback(() => {
+    editCountRef.current += 1;
     setHistory((prev) => [...prev, { nodes: [...nodes], edges: [...edges] }]);
     setRedoStack([]);
   }, [nodes, edges]);
 
-  const handleGenerateAI = useCallback(async () => {
-    if (!aiPrompt.trim()) return;
-    if (aiMode === 'clarify' && aiClarificationQuestions.length > 0) {
-      const missingAnswer = aiClarificationQuestions.some((_, index) => !(aiClarificationAnswers[index] || '').trim());
-      if (missingAnswer) {
-        showToast('Isi dulu jawaban untuk pertanyaan AI.');
-        return;
-      }
-    }
-    setIsGeneratingAI(true);
-    setAiWarnings([]);
-    setAiError('');
-    setAiPartialCount(0);
-    setAiStatusText(aiMode === 'clarify' && aiClarificationQuestions.length === 0 ? 'Menghubungi AI untuk menyusun pertanyaan…' : 'Menghubungi AI…');
-    showToast('AI sedang menyusun diagram...');
-    // Tipe yang disebut di prompt menang atas dropdown; pindahkan kanvas ke tipe itu.
-    const inferredType = inferDiagramTypeFromPrompt(aiPrompt);
-    if (inferredType && inferredType !== diagramType) {
-      switchDiagramRef.current(inferredType);
-      diagramTypeRef.current = inferredType;
-      showToast(`Tipe diagram diganti ke ${inferredType} sesuai permintaan.`);
-    }
-    const dt = inferredType || diagramType;
-    const snapshotBeforeAi = inferredType && inferredType !== diagramType
-      ? { nodes: [] as DiagramNode[], edges: [] as DiagramEdge[], meta: { ...diagramMeta, title: undefined, lanes: [] } }
-      : { nodes, edges, meta: diagramMeta };
-    let partialShown = false;
-    // Jika user pindah tipe diagram saat stream berjalan, hasil AI tidak boleh ditulis ke tipe lain.
-    const stillSameType = () => diagramTypeRef.current === dt;
-    try {
-      const existingSummary = nodes.length > 0 && dt === diagramType ? {
-        nodeCount: nodes.length,
-        edgeCount: edges.length,
-        nodes: nodes.slice(0, 12).map((n) => ({ id: n.id, type: n.type, text: n.text })),
-      } : null;
-
-      const res = await authenticatedFetch('/api/ai/generate-uml?stream=1', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: aiPrompt,
-          diagramType: dt,
-          existingSummary,
-          reportContext: diagramMeta.reportContext,
-          generationMode: aiMode,
-          clarificationQuestions: aiClarificationQuestions,
-          clarificationAnswers: aiClarificationAnswers,
-          clarificationContext: aiClarificationQuestions.map((question, index) => `${question}\nJawaban: ${aiClarificationAnswers[index] || ''}`).join('\n\n'),
-        })
-      });
-      const { status: resStatus, payload: data } = await readUmlStream(res, (event) => {
-        if (event.type === 'status') {
-          if (event.text) setAiStatusText(event.text);
-          return;
-        }
-        if (event.type === 'partial' && event.data) {
-          if (!stillSameType()) return;
-          // Gambar langsung apa yang sudah ditulis AI, sebelum spec selesai.
-          const partialNodes = normalizeApiNodes(event.data.nodes, dt, wrapText);
-          const partialEdges = dropOrphanEdges(partialNodes, normalizeApiEdges(event.data.edges));
-          if (!partialNodes.length) return;
-          if (!partialShown) { saveToHistory(); partialShown = true; setIsAiModalOpen(false); }
-          setAiPartialCount(event.count);
-          setAiStatusText(`AI menulis elemen ke-${event.count}: "${partialNodes[partialNodes.length - 1]?.text ?? ''}"`);
-          setNodes(autoLayoutDiagram(partialNodes, partialEdges, dt, stringList(event.data.lanes)));
-          setEdges(partialEdges);
-          setDiagramMeta((prev) => ({ ...prev, title: event.data?.title || prev.title, lanes: stringList(event.data?.lanes), laneWidth: LANE_WIDTH }));
-        }
-      });
-      const resOk = resStatus >= 200 && resStatus < 300;
-      if (!stillSameType()) {
-        showToast('Tipe diagram diganti saat AI berjalan; hasil AI diabaikan.');
-        return;
-      }
-      const restoreSnapshot = () => {
-        if (!partialShown) return;
-        setNodes(snapshotBeforeAi.nodes);
-        setEdges(snapshotBeforeAi.edges);
-        setDiagramMeta(snapshotBeforeAi.meta);
-        setIsAiModalOpen(true);
-      };
-      if (!resOk && !data.needsClarification) {
-        restoreSnapshot();
-        setAiError(data.error || `Gagal menghubungi AI (HTTP ${resStatus}).`);
-        showToast(data.error || `Gagal menghubungi AI (${resStatus}).`);
-        return;
-      }
-      if (data.needsClarification) {
-        restoreSnapshot();
-        const nextQuestions = Array.isArray(data.clarificationQuestions) && data.clarificationQuestions.length
-          ? data.clarificationQuestions
-          : [data.clarification || 'Tambahkan detail alur, aktor, dan kondisi penting yang harus masuk diagram.'];
-        setAiClarification(data.clarification || nextQuestions[0]);
-        setAiClarificationQuestions(nextQuestions);
-        setAiClarificationAnswers((prev) => nextQuestions.map((_question: string, index: number) => prev[index] || ''));
-        setAiWarnings(stringList(data.validation?.warnings));
-        showToast('AI butuh detail tambahan dulu.');
-        return;
-      }
-
-      const generatedData = data.data;
-      if (data.success && generatedData) {
-        if (!partialShown) saveToHistory();
-        setAiClarification('');
-        setAiClarificationQuestions([]);
-        setAiClarificationAnswers([]);
-        const serverWarnings = stringList(data.validation?.warnings);
-        setAiWarnings(serverWarnings.length ? serverWarnings : stringList(data.qualityNotes));
-        setAiStatusText('');
-        const returnedLanes = stringList(generatedData.lanes).length ? stringList(generatedData.lanes) : stringList(data.spec?.lanes);
-        const generatedNodes = normalizeApiNodes(generatedData.nodes, dt, wrapText);
-        const nextEdges = dropOrphanEdges(generatedNodes, normalizeApiEdges(generatedData.edges));
-        const renderValidation = validateDiagramData(generatedNodes, nextEdges, dt);
-        if (!renderValidation.ok) {
-          restoreSnapshot();
-          setAiWarnings(renderValidation.errors);
-          setAiClarification('Hasil AI belum lolos pemeriksaan relasi. Lengkapi kebutuhan lalu coba lagi.');
-          showToast('Diagram ditahan karena relasinya belum valid.');
-          return;
-        }
-        const autoLaidOutNodes = autoLayoutDiagram(generatedNodes, nextEdges, dt, returnedLanes);
-        setNodes(autoLaidOutNodes);
-        setEdges(nextEdges);
-        setDiagramMeta((prev) => ({
-          ...prev,
-          title: generatedData.title || data.spec?.title || prev.title,
-          lanes: returnedLanes,
-          laneWidth: LANE_WIDTH,
-        }));
-        setIsAiModalOpen(false);
-        showToast('Diagram AI berhasil dibuat dan lolos pemeriksaan.');
-      } else {
-        restoreSnapshot();
-        setAiError(data.error || 'AI tidak mengembalikan diagram. Coba perjelas kebutuhan atau ulangi.');
-        showToast(data.error || 'Gagal membuat diagram.');
-      }
-    } catch (error) {
-      if (!stillSameType()) return;
-      if (partialShown) {
-        setNodes(snapshotBeforeAi.nodes);
-        setEdges(snapshotBeforeAi.edges);
-        setDiagramMeta(snapshotBeforeAi.meta);
-        setIsAiModalOpen(true);
-      }
-      setAiError(error instanceof Error && error.message ? `Gangguan koneksi: ${error.message}` : 'Terjadi gangguan saat menghubungi AI.');
-      showToast('Terjadi gangguan saat menghubungi AI.');
-    } finally {
-      setAiStatusText('');
-      setAiPartialCount(0);
-      setIsGeneratingAI(false);
-    }
-  }, [aiClarificationAnswers, aiClarificationQuestions, aiMode, aiPrompt, diagramMeta, diagramType, edges, nodes, saveToHistory, showToast, wrapText]);
-
-  const handleAnalyzeReferenceImage = useCallback(async () => {
-    if (!umlReferenceImage) return;
-    if (!umlReferenceImage.type.startsWith('image/')) {
-      showToast('File referensi harus berupa gambar.');
-      return;
-    }
-    if (umlReferenceImage.size > 8 * 1024 * 1024) {
-      showToast('Ukuran gambar maksimal 8 MB.');
-      return;
-    }
-    setIsAnalyzingImage(true);
-    setAiClarification('');
-    setAiClarificationQuestions([]);
-    setAiClarificationAnswers([]);
-    setAiWarnings([]);
-    setAiStatusText('AI sedang membaca struktur diagram referensi...');
-    setToast('AI sedang menganalisis diagram referensi...');
-    try {
-      const formData = new FormData();
-      formData.append('file', umlReferenceImage);
-      formData.append('diagramType', diagramType);
-      if (aiPrompt.trim()) formData.append('prompt', aiPrompt.trim());
-
-      const res = await authenticatedFetch('/api/ai/analyze-uml-image', {
-        method: 'POST',
-        body: formData,
-      });
-      const data = await readUmlApiPayload(res);
-      const analysisData = data.data;
-      if (!res.ok || !data.success || !analysisData) {
-        setAiClarification(data.error || 'Gagal membaca diagram gambar. Coba gambar yang lebih jelas.');
-        showToast(data.error || 'Gagal membaca gambar UML.');
-        return;
-      }
-
-      const returnedLanes = stringList(analysisData.lanes);
-      const parsedNodes = normalizeApiNodes(analysisData.nodes, diagramType, wrapText);
-      const nextEdges = normalizeApiEdges(analysisData.edges);
-      const referenceValidation = validateDiagramData(parsedNodes, nextEdges, diagramType);
-      if (!referenceValidation.ok) {
-        setAiWarnings(referenceValidation.errors);
-        setAiClarification('Struktur hasil pembacaan gambar belum valid. Gunakan gambar yang lebih jelas atau tambahkan deskripsi.');
-        showToast('Hasil gambar ditahan karena relasinya belum valid.');
-        return;
-      }
-
-      saveToHistory();
-      const nextNodes = autoLayoutDiagram(parsedNodes, nextEdges, diagramType, returnedLanes);
-      setNodes(nextNodes);
-      setEdges(nextEdges);
-      setDiagramMeta((prev) => ({ ...prev, title: analysisData.title || prev.title, lanes: returnedLanes, laneWidth: LANE_WIDTH }));
-      setAiClarification(data.analysisSummary || 'Diagram referensi berhasil dibaca dan dirapikan ulang.');
-      setAiWarnings(Array.from(new Set([
-        ...stringList(data.validation?.warnings),
-        ...referenceValidation.warnings,
-      ])));
-      showToast('Diagram referensi berhasil diubah ke versi KeluhKampus.');
-    } catch {
-      showToast('Terjadi gangguan saat menganalisis gambar UML.');
-    } finally {
-      setAiStatusText('');
-      setIsAnalyzingImage(false);
-    }
-  }, [aiPrompt, diagramType, saveToHistory, showToast, umlReferenceImage, wrapText]);
 
   const handleNudge = useCallback((id: string, dx: number, dy: number) => {
+    editCountRef.current += 1;
     if (diagramType === 'sequence' && nodes.find((n) => n.id === id)?.type === 'lifeline') {
       setNodes((prev) => prev.map((n) => n.id === id || n.attachTo?.includes(id) ? { ...n, x: n.x + dx } : n));
       return;
@@ -650,7 +245,8 @@ export default function UMLBuilder() {
 
       try {
         const parsed = JSON.parse(prefill);
-        if (parsed.prompt) setAiPrompt(parsed.prompt);
+        // Diagram dari laporan tampil di kanvas; permintaan AI-nya diisikan ke chat (bukan modal lama).
+        if (parsed.prompt) setChatPrefill(String(parsed.prompt).slice(0, 4000));
         if (isDiagramType(parsed.diagramType)) {
           setDiagramType(parsed.diagramType);
         }
@@ -673,8 +269,7 @@ export default function UMLBuilder() {
           reportSessionId: typeof parsed.reportSessionId === 'string' ? parsed.reportSessionId : undefined,
           reportContext: parsed.reportContext,
         });
-        setIsAiModalOpen(restoredNodes.length === 0);
-        setAiClarification('');
+        setIsChatOpen(restoredNodes.length === 0);
         localStorage.removeItem('uml-ai-prefill');
       } catch (error) {
         console.error('Failed to load UML prefill:', error);
@@ -819,79 +414,223 @@ export default function UMLBuilder() {
     return () => window.clearTimeout(timer);
   }, [diagramType]);
 
-  const [projects, setProjects] = useState<Record<DiagramType, { nodes: DiagramNode[]; edges: DiagramEdge[] }>>({
-    flowchart: { nodes: [], edges: [] },
-    usecase: { nodes: [], edges: [] },
-    class: { nodes: [], edges: [] },
-    sequence: { nodes: [], edges: [] },
-    activity: { nodes: [], edges: [] },
-    state: { nodes: [], edges: [] },
-    erd: { nodes: [], edges: [] },
-    component: { nodes: [], edges: [] },
-    deployment: { nodes: [], edges: [] },
-  });
+  // --- Proyek Diagram di server (U2): tab per diagram, simpan otomatis, pindahan sekali dari browser ---
+  const cloudIdRef = useRef<string | null>(null);
+  const knownIdsRef = useRef<Set<string> | null>(null);
+  const canvasRef = useRef({ nodes, edges, diagramType, diagramMeta });
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  useEffect(() => { canvasRef.current = { nodes, edges, diagramType, diagramMeta }; }, [nodes, edges, diagramType, diagramMeta]);
+  useEffect(() => { cloudIdRef.current = cloudProject?.id ?? null; }, [cloudProject?.id]);
 
-  const STORAGE_KEY = 'uml-diagram-projects-v2';
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const savedData = localStorage.getItem(STORAGE_KEY);
-      if (savedData) {
-        try {
-          const parsed = JSON.parse(savedData);
-          if (parsed.projects && typeof parsed.projects === 'object') {
-            // Bersihkan edge yatim dari penyimpanan lama agar tidak muncul garis nyasar.
-            const cleaned = { ...parsed.projects } as Record<string, { nodes?: DiagramNode[]; edges?: DiagramEdge[] }>;
-            for (const key of Object.keys(cleaned)) {
-              const p = cleaned[key];
-              if (!p) continue;
-              const ns = fitTerminators(Array.isArray(p.nodes) ? p.nodes : []);
-              cleaned[key] = { nodes: ns, edges: dropOrphanEdges(ns, Array.isArray(p.edges) ? p.edges : []) };
-            }
-            parsed.projects = cleaned;
-            setProjects(parsed.projects);
-          }
-          if (!loadedPrefillRef.current && parsed.activeType) setDiagramType(parsed.activeType);
-          if (parsed.zoomLevel) setZoomLevel(parsed.zoomLevel);
-          const active = parsed.projects[parsed.activeType || 'flowchart'];
-          if (!loadedPrefillRef.current && active) {
-            setNodes(active.nodes || []);
-            setEdges(active.edges || []);
-          }
-        } catch (e) {
-          console.error('Failed to load projects:', e);
-        }
-      }
-      setIsStorageHydrated(true);
-    }, 0);
-    return () => window.clearTimeout(timer);
+  const clearCanvas = useCallback((type?: DiagramType) => {
+    setHistory([]); setRedoStack([]); setParentId(''); setSelectedNodeId(null);
+    setNodes([]); setEdges([]);
+    if (type) setDiagramType(type);
+    setDiagramMeta((prev) => ({ ...prev, title: undefined, lanes: [], laneWidth: undefined }));
+    setActiveDiagramId(null);
+    loadedRef.current = { id: null, updatedAt: '', editCount: editCountRef.current };
   }, []);
 
-  useEffect(() => {
-    if (!isStorageHydrated) return;
-    const timer = window.setTimeout(() => {
-      setProjects(prev => ({ ...prev, [diagramType]: { nodes, edges } }));
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [nodes, edges, diagramType, isStorageHydrated]);
+  /** Tampilkan satu diagram proyek di kanvas (kaitan ke laporan, bila ada, tetap dipertahankan). */
+  const showDiagram = useCallback((item: DiagramTab) => {
+    const loadedNodes = item.data.nodes as DiagramNode[];
+    setHistory([]); setRedoStack([]); setParentId(''); setSelectedNodeId(null);
+    setNodes(loadedNodes);
+    setEdges(dropOrphanEdges(loadedNodes, item.data.edges as DiagramEdge[]));
+    setDiagramType(item.type);
+    setDiagramMeta((prev) => ({ ...prev, title: item.title, lanes: item.data.lanes ?? [], laneWidth: item.data.laneWidth }));
+    setActiveDiagramId(item.id);
+    loadedPrefillRef.current = false;
+    loadedRef.current = { id: item.id, updatedAt: item.updatedAt, editCount: editCountRef.current };
+  }, []);
 
-  const handleSwitchDiagram = useCallback((newType: DiagramType) => {
-    const target = projects[newType] || { nodes: [], edges: [] };
-    const targetNodes = target.nodes || [];
-    const targetEdges = dropOrphanEdges(targetNodes, target.edges || []);
-    setProjects((prev) => ({ ...prev, [diagramType]: { nodes, edges } }));
-    setHistory([]);
-    setRedoStack([]);
-    setParentId('');
-    setNodes(targetNodes);
-    setEdges(targetEdges);
-    setDiagramType(newType);
-    setSelectedNodeId(null);
-    setAiWarnings([]);
-    setAiError('');
-    setDiagramMeta((prev) => ({ ...prev, title: undefined, lanes: Array.from(new Set(targetNodes.map((node) => node.lane).filter(Boolean))) as string[], laneWidth: undefined }));
-  }, [diagramType, edges, nodes, projects]);
-  switchDiagramRef.current = handleSwitchDiagram;
+  /**
+   * Terapkan data proyek terbaru. Diagram baru dari AI langsung dibuka, diagram yang sedang dibuka dimuat ulang bila
+   * AI merevisinya, kecuali pengguna masih punya edit yang belum tersimpan.
+   */
+  const applyProject = useCallback((project: DiagramProject, openId?: string | null) => {
+    setCloudProject(project);
+    localStorage.setItem(LAST_PROJECT_KEY, project.id);
+    setCloudProjects((list) => {
+      const summary = { id: project.id, title: project.title, diagrams: project.diagrams.length, updatedAt: project.updatedAt };
+      return list.some((p) => p.id === project.id) ? list.map((p) => (p.id === project.id ? summary : p)) : [summary, ...list];
+    });
+    const loaded = loadedRef.current;
+    const known = knownIdsRef.current;
+    const unsaved = loaded ? loaded.editCount !== editCountRef.current : loadedPrefillRef.current && editCountRef.current > 0;
+    const find = (id: string | null | undefined) => (id ? project.diagrams.find((d) => d.id === id) : undefined);
+    let target = find(openId);
+    if (!target && !unsaved) {
+      const fresh = known ? project.diagrams.filter((d) => !known.has(d.id)) : [];
+      const current = find(loaded?.id);
+      if (fresh.length) target = fresh[fresh.length - 1];
+      else if (current && loaded && current.updatedAt !== loaded.updatedAt) target = current;
+      else if (!known && !loadedPrefillRef.current && !loaded?.id && project.diagrams.length) {
+        target = [...project.diagrams].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+      }
+    }
+    knownIdsRef.current = new Set(project.diagrams.map((d) => d.id));
+    if (target) { showDiagram(target); return; }
+    if (loaded?.id && !find(loaded.id)) clearCanvas();
+    else if (!loaded && !loadedPrefillRef.current) loadedRef.current = { id: null, updatedAt: '', editCount: editCountRef.current };
+  }, [clearCanvas, showDiagram]);
+
+  const refreshProject = useCallback(async (project?: DiagramProject) => {
+    const id = project?.id ?? cloudIdRef.current;
+    if (!id) return;
+    try { applyProject(project ?? await getDiagramProject(id)); }
+    catch (error) { showToast(getErrorMessage(error, 'Gagal memuat proyek diagram.')); }
+  }, [applyProject, showToast]);
+
+  // Muat proyek terakhir; diagram lama di penyimpanan browser dipindah sekali ke proyek di server.
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        let list = await listDiagramProjects();
+        const legacy = localStorage.getItem(MIGRATED_KEY) ? [] : readLegacyDiagrams();
+        let project: DiagramProject | null = null;
+        if (legacy.length || !list.length) {
+          project = await createDiagramProject(legacy.length && list.length ? 'Diagram lama dari perangkat ini' : 'Proyek Diagram', legacy);
+          list = [{ id: project.id, title: project.title, diagrams: project.diagrams.length, updatedAt: project.updatedAt }, ...list];
+        }
+        localStorage.setItem(MIGRATED_KEY, '1');
+        if (!project) {
+          const last = localStorage.getItem(LAST_PROJECT_KEY);
+          project = await getDiagramProject(list.find((p) => p.id === last)?.id ?? list[0].id);
+        }
+        if (!alive) return;
+        setCloudProjects(list);
+        applyProject(project);
+        setCloudStatus('ready');
+      } catch (error) {
+        console.error('Gagal memuat proyek diagram:', error);
+        if (alive) setCloudStatus('offline');
+      }
+    })();
+    return () => { alive = false; };
+  }, [applyProject]);
+
+  /** Simpan edit manual ke server (berurutan, satu per satu). */
+  const flushSave = useCallback(() => {
+    saveChainRef.current = saveChainRef.current.then(async () => {
+      const projectId = cloudIdRef.current;
+      const loaded = loadedRef.current;
+      const editCount = editCountRef.current;
+      const c = canvasRef.current;
+      if (!projectId || !loaded || loaded.editCount === editCount || (!loaded.id && !c.nodes.length)) return;
+      setCloudStatus('saving');
+      try {
+        const lanes = c.diagramMeta.lanes;
+        const result = await saveDiagram(projectId, {
+          ...(loaded.id ? { diagramId: loaded.id } : {}),
+          type: c.diagramType,
+          title: c.diagramMeta.title || diagramTypeLabel(c.diagramType),
+          data: { nodes: c.nodes, edges: c.edges, lanes, ...(lanes.length && c.diagramMeta.laneWidth ? { laneWidth: c.diagramMeta.laneWidth } : {}) },
+        });
+        const item = result.project.diagrams.find((d) => d.id === result.diagramId);
+        // Diagram yang sama masih terbuka: catat versi tersimpan tanpa memuat ulang kanvas.
+        if (loadedRef.current === loaded) loadedRef.current = { id: result.diagramId, updatedAt: item?.updatedAt ?? '', editCount };
+        knownIdsRef.current?.add(result.diagramId);
+        if (!loaded.id && loadedRef.current?.id === result.diagramId) setActiveDiagramId(result.diagramId);
+        setCloudProject(result.project);
+        setCloudStatus('saved');
+      } catch (error) {
+        setCloudStatus('error');
+        showToast(getErrorMessage(error, 'Gagal menyimpan diagram.'));
+      }
+    });
+    return saveChainRef.current;
+  }, [showToast]);
+
+  useEffect(() => {
+    const loaded = loadedRef.current;
+    if (!cloudProject?.id || !loaded || loaded.editCount === editCountRef.current) return;
+    const timer = window.setTimeout(() => { void flushSave(); }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [cloudProject?.id, nodes, edges, diagramType, diagramMeta.lanes, diagramMeta.laneWidth, diagramMeta.title, flushSave]);
+
+  const openTab = useCallback(async (diagramId: string) => {
+    await flushSave();
+    const item = cloudProject?.diagrams.find((d) => d.id === diagramId);
+    if (item) showDiagram(item);
+  }, [cloudProject, flushSave, showDiagram]);
+
+  const handleDeleteTab = useCallback(async (diagramId: string) => {
+    const item = cloudProject?.diagrams.find((d) => d.id === diagramId);
+    if (!cloudProject || !item || !confirm(`Hapus diagram "${item.title}" dari proyek?`)) return;
+    try { applyProject(await deleteDiagramTab(cloudProject.id, diagramId)); }
+    catch (error) { showToast(getErrorMessage(error, 'Gagal menghapus diagram.')); }
+  }, [applyProject, cloudProject, showToast]);
+
+  const handleRestoreVersion = useCallback(async (index: number) => {
+    const item = cloudProject?.diagrams.find((d) => d.id === activeDiagramId);
+    const version = item?.versions[index];
+    if (!cloudProject || !item || !version) return;
+    if (!confirm(`Pulihkan versi ${new Date(version.at).toLocaleString('id-ID')} (${version.source === 'ai' ? 'AI' : 'edit manual'})? Versi sekarang tetap tersimpan di riwayat.`)) return;
+    await flushSave();
+    try { applyProject(await restoreDiagramVersion(cloudProject.id, item.id, index), item.id); showToast('Versi lama dipulihkan.'); }
+    catch (error) { showToast(getErrorMessage(error, 'Gagal memulihkan versi.')); }
+  }, [activeDiagramId, applyProject, cloudProject, flushSave, showToast]);
+
+  const switchProject = useCallback(async (projectId: string) => {
+    await flushSave();
+    try {
+      const project = await getDiagramProject(projectId);
+      knownIdsRef.current = null;
+      clearCanvas();
+      loadedRef.current = null;
+      applyProject(project);
+    } catch (error) { showToast(getErrorMessage(error, 'Gagal membuka proyek.')); }
+  }, [applyProject, clearCanvas, flushSave, showToast]);
+
+  const handleNewProject = useCallback(async () => {
+    const title = prompt('Nama proyek diagram baru:', 'Proyek Diagram');
+    if (title === null) return;
+    await flushSave();
+    try {
+      const project = await createDiagramProject(title.trim() || 'Proyek Diagram');
+      knownIdsRef.current = null;
+      clearCanvas();
+      applyProject(project);
+      setIsChatOpen(true);
+    } catch (error) { showToast(getErrorMessage(error, 'Gagal membuat proyek.')); }
+  }, [applyProject, clearCanvas, flushSave, showToast]);
+
+  const handleRenameProject = useCallback(async () => {
+    if (!cloudProject) return;
+    const title = prompt('Ganti nama proyek:', cloudProject.title);
+    if (!title?.trim()) return;
+    try { applyProject(await renameDiagramProject(cloudProject.id, title.trim())); }
+    catch (error) { showToast(getErrorMessage(error, 'Gagal mengganti nama proyek.')); }
+  }, [applyProject, cloudProject, showToast]);
+
+  const handleDeleteProject = useCallback(async () => {
+    if (!cloudProject || !confirm(`Hapus proyek "${cloudProject.title}" beserta ${cloudProject.diagrams.length} diagram dan riwayat chatnya? Tindakan ini tidak bisa dibatalkan.`)) return;
+    try {
+      await deleteDiagramProject(cloudProject.id);
+      const rest = cloudProjects.filter((p) => p.id !== cloudProject.id);
+      setCloudProjects(rest);
+      loadedRef.current = null;
+      if (rest.length) await switchProject(rest[0].id);
+      else { knownIdsRef.current = null; clearCanvas(); applyProject(await createDiagramProject('Proyek Diagram')); }
+    } catch (error) { showToast(getErrorMessage(error, 'Gagal menghapus proyek.')); }
+  }, [applyProject, clearCanvas, cloudProject, cloudProjects, showToast, switchProject]);
+
+  /** Ganti jenis: tab kosong diubah jenisnya; selain itu dibuat tab diagram baru. */
+  const handleSwitchDiagram = useCallback(async (newType: DiagramType) => {
+    if (newType === diagramType) return;
+    if (!cloudProject) { clearCanvas(newType); return; }
+    await flushSave();
+    const empty = { nodes: [], edges: [], lanes: [] };
+    try {
+      const result = await saveDiagram(cloudProject.id, {
+        ...(activeDiagramId && !nodes.length ? { diagramId: activeDiagramId } : {}),
+        type: newType, title: diagramTypeLabel(newType), data: empty,
+      });
+      applyProject(result.project, result.diagramId);
+    } catch (error) { showToast(getErrorMessage(error, 'Gagal membuat diagram baru.')); }
+  }, [activeDiagramId, applyProject, clearCanvas, cloudProject, diagramType, flushSave, nodes.length, showToast]);
 
   const handleApproveToReport = useCallback(() => {
     if (!diagramMeta.reportDiagramId) {
@@ -1050,36 +789,6 @@ export default function UMLBuilder() {
     }
   }, [diagramMeta, diagramType, edges, nodes, showToast]);
 
-  useEffect(() => {
-    if (!isStorageHydrated) return;
-    const timer = setTimeout(() => {
-      const data = JSON.stringify({ projects, activeType: diagramType, zoomLevel });
-      localStorage.setItem(STORAGE_KEY, data);
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [projects, diagramType, zoomLevel, isStorageHydrated]);
-
-  const handleSaveProject = useCallback(() => {
-    const currentProjects = { ...projects, [diagramType]: { nodes, edges } };
-    const dataObj = { projects: currentProjects, activeType: diagramType, zoomLevel };
-    const dataStr = JSON.stringify(dataObj);
-    
-    // Save internally
-    localStorage.setItem(STORAGE_KEY, dataStr);
-    
-    // Trigger native file download
-    const blob = new Blob([JSON.stringify(dataObj, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `uml-flow-${diagramType}-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    showToast('Proyek berhasil disimpan ke perangkat.');
-  }, [projects, diagramType, zoomLevel, showToast, nodes, edges]);
 
 
   const handleClearProject = useCallback(() => {
@@ -1088,7 +797,6 @@ export default function UMLBuilder() {
       setNodes([]);
       setEdges([]);
       setParentId('');
-      setProjects(prev => ({ ...prev, [diagramType]: { nodes: [], edges: [] } }));
     }
   }, [diagramType, saveToHistory]);
 
@@ -1152,6 +860,7 @@ export default function UMLBuilder() {
 
   const handleUndo = useCallback(() => {
     if (history.length === 0) return;
+    editCountRef.current += 1;
     const lastHistory = history[history.length - 1];
     setRedoStack(prev => [...prev, { nodes: [...nodes], edges: [...edges] }]);
     setNodes(lastHistory.nodes);
@@ -1161,6 +870,7 @@ export default function UMLBuilder() {
 
   const handleRedo = useCallback(() => {
     if (redoStack.length === 0) return;
+    editCountRef.current += 1;
     const nextRedo = redoStack[redoStack.length - 1];
     setHistory(prev => [...prev, { nodes: [...nodes], edges: [...edges] }]);
     setNodes(nextRedo.nodes);
@@ -1171,9 +881,6 @@ export default function UMLBuilder() {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (isAiModalOpen && !isGeneratingAI && !isAnalyzingImage) {
-          setIsAiModalOpen(false);
-        }
         setSelectedNodeId(null);
         setConnectMode(false);
         setConnectFromId(null);
@@ -1192,96 +899,69 @@ export default function UMLBuilder() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedNodeId, handleUndo, handleRedo, handleDeleteNode, isAiModalOpen, isAnalyzingImage, isGeneratingAI]);
+  }, [selectedNodeId, handleUndo, handleRedo, handleDeleteNode]);
 
   const adjustZoom = useCallback((delta: number) => {
     setZoomLevel(prev => Math.min(200, Math.max(25, prev + delta)));
   }, []);
 
   const handleDownload = useCallback(() => {
-    const svg = document.getElementById('diagram-svg');
-    if (!svg || nodes.length === 0) {
+    if (nodes.length === 0) {
       showToast('Belum ada elemen untuk diekspor.');
       return;
     }
-    const padding = 40;
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    nodes.forEach(node => {
-      minX = Math.min(minX, node.x); minY = Math.min(minY, node.y);
-      maxX = Math.max(maxX, node.x + node.width); maxY = Math.max(maxY, node.y + node.height);
-    });
-    minX -= padding; minY -= padding; maxX += padding; maxY += padding;
-    let width = maxX - minX;
-    const height = maxY - minY;
-
-    // Enforce minimum width so that narrow top-down diagrams are aesthetically centered
-    const MIN_WIDTH = 800;
-    if (width < MIN_WIDTH) {
-      const extra = (MIN_WIDTH - width) / 2;
-      minX -= extra;
-      width = MIN_WIDTH;
-    }
-
-    const serializer = new XMLSerializer();
-    let source = serializer.serializeToString(svg);
-    const styleBlock = `<style>.diagram-svg{background:white;font-family:'Inter',sans-serif;}.node-shape{fill:white;stroke:#1e293b;stroke-width:1.5px;}.node-text{font-size:13px;font-weight:500;fill:#1e293b;}.connector-line{stroke:#334155;stroke-width:2.4px;fill:none;}rect[fill="url(#grid)"]{display:none;}</style>`;
-    source = source.replace('>', `>${styleBlock}`);
-    source = source.replace(/viewBox="[^"]+"/, `viewBox="${minX} ${minY} ${width} ${height}"`);
-    source = source.replace(/width="[^"]+"/, `width="${width}"`);
-    source = source.replace(/height="[^"]+"/, `height="${height}"`);
-    if (!source.match(/^<svg[^>]+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/)) {
-      source = source.replace(/^<svg/, '<svg xmlns="http://www.w3.org/2000/svg"');
-    }
-    const svgUrl = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(source);
-    
-    const downloadImage = new Image();
-    downloadImage.onload = () => {
-      const scale = 2;
-      const MAX_PART_HEIGHT = 2000; // Slice image if taller than 2000px CSS space
-      const numParts = Math.ceil(height / MAX_PART_HEIGHT);
-
-      for (let i = 0; i < numParts; i++) {
-        const partHeight = Math.min(MAX_PART_HEIGHT, height - i * MAX_PART_HEIGHT);
-        const canvas = document.createElement("canvas");
-        
-        canvas.width = width * scale; 
-        canvas.height = partHeight * scale;
-        
-        const context = canvas.getContext("2d");
-        if (context) {
-          context.fillStyle = "white";
-          context.fillRect(0, 0, canvas.width, canvas.height);
-          
-          context.drawImage(
-            downloadImage, 
-            0, 
-            -(i * MAX_PART_HEIGHT * scale), 
-            width * scale, 
-            height * scale
-          );
-          
-          const pngUrl = canvas.toDataURL("image/png");
-          const downloadLink = document.createElement("a");
-          downloadLink.href = pngUrl;
-          const partSuffix = numParts > 1 ? `-part${i + 1}` : '';
-          downloadLink.download = `diagram-${diagramType}-${new Date().toISOString().slice(0, 10)}${partSuffix}.png`;
-          document.body.appendChild(downloadLink);
-          downloadLink.click();
-          document.body.removeChild(downloadLink);
-        }
-      }
-      if (numParts > 1) {
-        showToast(`Diagram panjang disimpan otomatis menjadi ${numParts} bagian gambar.`);
-      } else {
-        showToast('Diagram berhasil diekspor sebagai PNG.');
-      }
-    };
-    downloadImage.onerror = () => {
+    // Ekspor memakai renderer laporan + aturan cetak (U3): bingkai mencakup lane, garis, dan label;
+    // diagram yang terlalu kecil saat dicetak dipecah di antara baris/kelompok, bukan dipotong tiap 2.000 px.
+    const lanes = diagramMeta.lanes.length
+      ? diagramMeta.lanes
+      : (Array.from(new Set(nodes.map((node) => node.lane).filter(Boolean))) as string[]);
+    const laneWidth = lanes.length ? resolveLaneWidth(nodes, lanes, diagramMeta.laneWidth) : undefined;
+    let parts: string[];
+    try {
+      parts = renderDiagramForPrint({ nodes, edges, lanes, laneWidth }, diagramType).parts.map((part) => part.svg);
+    } catch (error) {
+      console.error('Ekspor PNG gagal disusun:', error);
       showToast('Ekspor PNG gagal. Coba rapikan diagram lalu ulangi.');
-    };
-
-    downloadImage.src = svgUrl;
-  }, [nodes, diagramType, showToast]);
+      return;
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    const rasterize = (svg: string, index: number) => new Promise<void>((resolve, reject) => {
+      const viewBox = /viewBox="([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+)"/.exec(svg);
+      const width = Number(viewBox?.[3] ?? 800);
+      const height = Number(viewBox?.[4] ?? 600);
+      const image = new Image();
+      image.onload = () => {
+        const scale = 2;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.ceil(width * scale);
+        canvas.height = Math.ceil(height * scale);
+        const context = canvas.getContext('2d');
+        if (!context) { reject(new Error('canvas')); return; }
+        context.fillStyle = 'white';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        const link = document.createElement('a');
+        link.href = canvas.toDataURL('image/png');
+        link.download = `diagram-${diagramType}-${stamp}${parts.length > 1 ? `-bagian${index + 1}-dari${parts.length}` : ''}.png`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        resolve();
+      };
+      image.onerror = () => reject(new Error('image'));
+      image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    });
+    void (async () => {
+      try {
+        for (let i = 0; i < parts.length; i += 1) await rasterize(parts[i], i);
+        showToast(parts.length > 1
+          ? `Diagram terlalu besar untuk dicetak dalam satu gambar, disimpan menjadi ${parts.length} bagian.`
+          : 'Diagram berhasil diekspor sebagai PNG.');
+      } catch {
+        showToast('Ekspor PNG gagal. Coba rapikan diagram lalu ulangi.');
+      }
+    })();
+  }, [nodes, edges, diagramType, diagramMeta.lanes, diagramMeta.laneWidth, showToast]);
 
 
 
@@ -1484,6 +1164,8 @@ export default function UMLBuilder() {
   ) : null;
 
 
+  const activeTab = cloudProject?.diagrams.find((d) => d.id === activeDiagramId);
+
   return (
     <div className={styles.umlPage}>
 
@@ -1513,7 +1195,7 @@ export default function UMLBuilder() {
               <ul style={{ margin: 0, paddingLeft: '20px', lineHeight: 1.5 }}>
                 <li>Pilih Flowchart, Use Case, Activity, atau Sequence.</li>
                 <li>Ketik label elemen lalu klik <strong>Tambah Elemen</strong>, atau hubungkan elemen yang ada.</li>
-                <li>Untuk hasil otomatis, buka <strong>Asisten AI</strong> dan pilih mode langsung atau tanya dulu.</li>
+                <li>Untuk hasil otomatis, buka <strong>chat AI</strong> (tombol bulat di kanan bawah). Lampirkan kode, dokumen, atau gambar bila ada. Semua diagram tersimpan otomatis per proyek.</li>
               </ul>
             </div>
           )}
@@ -1543,7 +1225,9 @@ export default function UMLBuilder() {
             </div>
 
             <div className={`${styles.buttonGroup} ${styles.actionGroup}`} style={{ marginTop: '0.5rem' }}>
-              <button className={`${styles.umlBtn} ${styles.primary}`} onClick={handleSaveProject}><IconSave /> Simpan Proyek</button>
+              <span role="status" aria-live="polite" title={cloudStatus === 'offline' ? 'Proyek di server tidak bisa dimuat; perubahan tidak tersimpan.' : undefined} style={{ fontSize: '0.75rem', fontWeight: 700, color: cloudStatus === 'error' || cloudStatus === 'offline' ? '#b91c1c' : '#64748b', padding: '0 6px', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <IconSave /> {cloudStatus === 'saving' ? 'Menyimpan…' : cloudStatus === 'saved' ? 'Tersimpan' : cloudStatus === 'error' ? 'Gagal menyimpan' : cloudStatus === 'offline' ? 'Tidak tersimpan' : cloudStatus === 'loading' ? 'Memuat…' : activeDiagramId ? 'Tersimpan otomatis' : 'Simpan otomatis'}
+              </span>
               <button className={styles.umlBtn} onClick={handleDownload}><IconDownload /> Ekspor PNG</button>
               <button className={styles.umlBtn} onClick={handleAutoLayout}><IconLayout /> Rapikan Diagram</button>
               <div className={styles.sep} style={{ width: '1px', height: '18px', background: '#e2e8f0', margin: '0 4px' }} />
@@ -1572,9 +1256,9 @@ export default function UMLBuilder() {
           {/* Config Row */}
           <div className={styles.formRow}>
             <div className={styles.inputGroup}>
-              <label htmlFor="diagram-type">Jenis Diagram</label>
-              <select id="diagram-type" value={diagramType} onChange={(e) => handleSwitchDiagram(e.target.value as DiagramType)}>
-                {DIAGRAM_TYPES.map((type) => <option key={type} value={type}>{type === 'erd' ? 'ERD' : `${type.charAt(0).toUpperCase()}${type.slice(1)} Diagram`}</option>)}
+              <label htmlFor="diagram-type">{cloudProject ? 'Jenis Diagram (diagram baru)' : 'Jenis Diagram'}</label>
+              <select id="diagram-type" value={diagramType} onChange={(e) => void handleSwitchDiagram(e.target.value as DiagramType)}>
+                {DIAGRAM_TYPES.map((type) => <option key={type} value={type}>{diagramTypeLabel(type)}</option>)}
               </select>
             </div>
 
@@ -1709,6 +1393,30 @@ export default function UMLBuilder() {
             }
           }}
         >
+          {cloudProject && (
+              <div role="tablist" aria-label="Diagram dalam proyek" style={{ position: 'sticky', top: 0, left: 0, zIndex: 5, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '8px 10px', background: 'rgba(248, 250, 252, 0.96)', borderBottom: '1px solid #e2e8f0' }}>
+                <select aria-label="Proyek diagram" value={cloudProject.id} onChange={(e) => void switchProject(e.target.value)} style={{ maxWidth: 200, height: 32, fontSize: '0.78rem', fontWeight: 700, borderRadius: 8, border: '1px solid #cbd5e1', padding: '0 6px' }}>
+                  {cloudProjects.map((p) => <option key={p.id} value={p.id}>{p.title} ({p.diagrams})</option>)}
+                </select>
+                <button type="button" onClick={() => void handleNewProject()} style={tabChip(false)} title="Proyek diagram baru">+ Proyek</button>
+                <button type="button" onClick={() => void handleRenameProject()} style={tabChip(false)} title="Ganti nama proyek">Ganti nama</button>
+                <button type="button" onClick={() => void handleDeleteProject()} style={{ ...tabChip(false), color: '#b91c1c' }} title="Hapus proyek ini">Hapus proyek</button>
+                <span style={{ width: 1, height: 20, background: '#cbd5e1', margin: '0 2px' }} />
+                {cloudProject.diagrams.map((d) => (
+                  <span key={d.id} style={tabChip(d.id === activeDiagramId)}>
+                    <button type="button" role="tab" aria-selected={d.id === activeDiagramId} onClick={() => void openTab(d.id)} title={`${d.title} (${diagramTypeLabel(d.type)})`} style={{ background: 'none', border: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.title}</button>
+                    <button type="button" aria-label={`Hapus diagram ${d.title}`} onClick={() => void handleDeleteTab(d.id)} style={{ background: 'none', border: 'none', padding: '0 2px', color: '#94a3b8', cursor: 'pointer' }}><X size={12} /></button>
+                  </span>
+                ))}
+                {!cloudProject.diagrams.length && <span style={{ fontSize: '0.78rem', color: '#64748b' }}>Belum ada diagram. Minta ke AI lewat tombol chat, atau mulai menggambar.</span>}
+                {activeTab && activeTab.versions.length > 0 && (
+                  <select aria-label="Riwayat versi diagram" value="" onChange={(e) => { if (e.target.value !== '') void handleRestoreVersion(Number(e.target.value)); }} style={{ marginLeft: 'auto', height: 32, fontSize: '0.78rem', borderRadius: 8, border: '1px solid #cbd5e1', padding: '0 6px' }}>
+                    <option value="">Riwayat ({activeTab.versions.length})</option>
+                    {activeTab.versions.map((v, i) => <option key={`${v.at}-${i}`} value={i}>{new Date(v.at).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' })} · {v.source === 'ai' ? 'AI' : 'manual'}</option>)}
+                  </select>
+                )}
+              </div>
+          )}
 
           <DiagramCanvas
             nodes={nodes}
@@ -1747,7 +1455,7 @@ export default function UMLBuilder() {
       </main>
 
       {/* AI Floating Button */}
-        <div className={styles.aiFab} style={isAiModalOpen ? { display: 'none' } : undefined}>
+        <div className={styles.aiFab} style={isChatOpen ? { display: 'none' } : undefined}>
         {diagramMeta.reportDiagramId && (
           <button
             onClick={handleApproveToReport}
@@ -1779,9 +1487,7 @@ export default function UMLBuilder() {
           aria-label="Susun otomatis dengan AI"
           className={styles.aiButton}
           onClick={() => {
-            setAiClarification('');
-            setAiStatusText('');
-            setIsAiModalOpen(true);
+            setIsChatOpen(true);
           }}
           style={{
             borderRadius: '50%',
@@ -1803,347 +1509,21 @@ export default function UMLBuilder() {
         </button>
       </div>
 
-      {/* Progres AI saat modal sudah ditutup (diagram parsial sedang digambar live) */}
-      {isGeneratingAI && !isAiModalOpen && (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            position: 'fixed',
-            top: 16,
-            left: '50%',
-            transform: 'translateX(-50%)',
-            zIndex: 1100,
-            background: 'rgba(15, 23, 42, 0.92)',
-            color: '#e2e8f0',
-            padding: '10px 16px',
-            borderRadius: 12,
-            boxShadow: '0 10px 30px rgba(15, 23, 42, 0.35)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 12,
-            maxWidth: 'min(640px, calc(100vw - 32px))',
-            fontSize: '0.8rem',
-            fontWeight: 600,
-          }}
-        >
-          <Loader2 size={16} className="animate-spin" style={{ flexShrink: 0 }} />
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{aiStatusText || 'AI sedang menyusun diagram…'}</span>
-          <span style={{ whiteSpace: 'nowrap', color: '#a5b4fc', fontVariantNumeric: 'tabular-nums' }}>
-            {aiPartialCount ? `${aiPartialCount} elemen · ` : ''}{aiElapsed}s
-          </span>
-        </div>
+      {isChatOpen && cloudProject && (
+        <DiagramChatPanel
+          key={cloudProject.id}
+          project={cloudProject}
+          activeDiagramId={activeDiagramId}
+          initialPrompt={chatPrefill}
+          onProject={refreshProject}
+          onOpenDiagram={(id) => void openTab(id)}
+          onClose={() => setIsChatOpen(false)}
+        />
       )}
-
-      {/* AI Modal */}
-      {isAiModalOpen && (
-        <div
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !isGeneratingAI && !isAnalyzingImage) setIsAiModalOpen(false);
-          }}
-          style={{
-          position: 'fixed',
-          top: 0, left: 0, right: 0, bottom: 0,
-          background: 'rgba(15, 23, 42, 0.6)',
-          backdropFilter: 'blur(4px)',
-          display: 'flex',
-          justifyContent: 'center',
-          alignItems: 'center',
-          zIndex: 200,
-          padding: '1rem'
-        }}>
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="uml-ai-dialog-title"
-            style={{
-            background: 'white',
-            borderRadius: '16px',
-            width: '100%',
-            maxWidth: '500px',
-            maxHeight: 'calc(100dvh - 2rem)',
-            boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)',
-            overflow: 'hidden',
-            display: 'flex',
-            flexDirection: 'column'
-          }}>
-            <div style={{
-              background: 'linear-gradient(145deg, #f8fafc, #f1f5f9)',
-              padding: '1rem 1.5rem',
-              borderBottom: '1px solid #e2e8f0',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexShrink: 0
-            }}>
-              <h3 id="uml-ai-dialog-title" style={{ fontSize: '1rem', fontWeight: 700, color: '#4f46e5', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <BrainCircuit size={18} />
-                AI UML Assistant
-              </h3>
-              <button 
-                type="button"
-                aria-label="Tutup asisten AI"
-                onClick={() => setIsAiModalOpen(false)}
-                disabled={isGeneratingAI || isAnalyzingImage}
-                style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer', padding: '10px', margin: '-8px -10px -8px 0', display: 'flex' }}
-              >
-                <X size={20} />
-              </button>
-            </div>
-            
-            <div style={{ padding: '1.5rem', overflowY: 'auto', flex: 1, minHeight: 0 }}>
-              <p style={{ fontSize: '0.85rem', color: '#475569', marginBottom: '1rem', lineHeight: 1.5 }}>
-                Tulis kebutuhan diagram kamu. Bisa langsung generate, atau pakai mode tanya dulu kalau konteks masih abu-abu.
-              </p>
-
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAiMode('direct');
-                    setAiClarificationQuestions([]);
-                    setAiClarificationAnswers([]);
-                    setAiWarnings([]);
-                  }}
-                  style={{
-                    border: '1px solid ' + (aiMode === 'direct' ? '#4f46e5' : '#cbd5e1'),
-                    background: aiMode === 'direct' ? '#eef2ff' : 'white',
-                    color: '#1e293b',
-                    borderRadius: '999px',
-                    padding: '8px 12px',
-                    fontSize: '0.78rem',
-                    fontWeight: 700,
-                    cursor: 'pointer'
-                  }}
-                >
-                  Langsung Generate
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAiMode('clarify')}
-                  style={{
-                    border: '1px solid ' + (aiMode === 'clarify' ? '#4f46e5' : '#cbd5e1'),
-                    background: aiMode === 'clarify' ? '#eef2ff' : 'white',
-                    color: '#1e293b',
-                    borderRadius: '999px',
-                    padding: '8px 12px',
-                    fontSize: '0.78rem',
-                    fontWeight: 700,
-                    cursor: 'pointer'
-                  }}
-                >
-                  Tanya Dulu
-                </button>
-                <button
-                  type="button"
-                  onClick={resetAiSession}
-                  style={{
-                    border: '1px solid #e2e8f0',
-                    background: 'white',
-                    color: '#475569',
-                    borderRadius: '999px',
-                    padding: '8px 12px',
-                    fontSize: '0.78rem',
-                    fontWeight: 700,
-                    cursor: 'pointer'
-                  }}
-                >
-                  Reset sesi
-                </button>
-              </div>
-
-              {(isGeneratingAI || isAnalyzingImage || aiStatusText) && (
-                <div role="status" aria-live="polite" style={{ marginBottom: '1rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', fontSize: '0.76rem', color: '#475569', marginBottom: '6px', fontWeight: 700 }}>
-                    <span>{aiStatusText || (isAnalyzingImage ? 'AI sedang membaca gambar referensi...' : 'AI sedang menyusun diagram...')}</span>
-                    <span style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{isGeneratingAI ? `${aiPartialCount ? `${aiPartialCount} elemen · ` : ''}${aiElapsed}s` : isAnalyzingImage ? 'Memproses' : 'Siap'}</span>
-                  </div>
-                  <div style={{ height: '6px', background: '#e2e8f0', borderRadius: '999px', overflow: 'hidden' }}>
-                    <div style={{ height: '100%', width: '68%', background: 'linear-gradient(90deg, #4f46e5, #7c3aed)', animation: 'pulse 1.4s ease-in-out infinite' }} />
-                  </div>
-                </div>
-              )}
-
-              {aiError && (
-                <div role="alert" style={{
-                  background: '#fef2f2',
-                  border: '1px solid #fecaca',
-                  color: '#b91c1c',
-                  borderRadius: '10px',
-                  padding: '12px',
-                  fontSize: '0.85rem',
-                  fontWeight: 600,
-                  lineHeight: 1.5,
-                  marginBottom: '1rem'
-                }}>
-                  {aiError}
-                </div>
-              )}
-
-              {aiClarification && (
-                <div style={{
-                  background: '#fff7ed',
-                  border: '1px solid #fed7aa',
-                  color: '#9a3412',
-                  borderRadius: '10px',
-                  padding: '12px',
-                  fontSize: '0.85rem',
-                  fontWeight: 600,
-                  lineHeight: 1.5,
-                  marginBottom: '1rem'
-                }}>
-                  {aiClarification}
-                </div>
-              )}
-
-              {aiWarnings.length > 0 && (
-                <div style={{
-                  background: '#eff6ff',
-                  border: '1px solid #bfdbfe',
-                  color: '#1d4ed8',
-                  borderRadius: '10px',
-                  padding: '12px',
-                  fontSize: '0.82rem',
-                  lineHeight: 1.5,
-                  marginBottom: '1rem'
-                }}>
-                  <strong style={{ display: 'block', marginBottom: '6px' }}>Catatan sistem</strong>
-                  <ul style={{ margin: 0, paddingLeft: '18px' }}>
-                    {aiWarnings.slice(0, 3).map((warning) => <li key={warning}>{warning}</li>)}
-                  </ul>
-                </div>
-              )}
-
-              {aiClarificationQuestions.length > 0 && (
-                <div style={{ marginBottom: '1rem', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '12px', background: '#f8fafc' }}>
-                  <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#334155', marginBottom: '10px' }}>Pertanyaan AI</div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                    {aiClarificationQuestions.map((question, index) => (
-                      <label key={`${index}-${question}`} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                        <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#0f172a' }}>{index + 1}. {question}</span>
-                        <textarea
-                          value={aiClarificationAnswers[index] || ''}
-                          onChange={(e) => {
-                            const next = [...aiClarificationAnswers];
-                            next[index] = e.target.value;
-                            setAiClarificationAnswers(next);
-                          }}
-                          placeholder="Jawab singkat dan jelas..."
-                          rows={2}
-                          style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1', resize: 'vertical', boxSizing: 'border-box' }}
-                        />
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div style={{ marginBottom: '1rem', border: '1px dashed #cbd5e1', borderRadius: '10px', padding: '12px', background: '#f8fafc' }}>
-                <label htmlFor="uml-reference-image" style={{ fontSize: '0.82rem', fontWeight: 700, color: '#334155', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Upload size={16} /> Upload diagram referensi
-                </label>
-                <div style={{ fontSize: '0.78rem', color: '#64748b', lineHeight: 1.5, marginBottom: '10px' }}>
-                  Upload screenshot activity, flowchart, use case, atau sequence yang sudah ada. AI akan baca struktur, deteksi bagian yang kurang rapi, lalu bangun ulang versi KeluhKampus.
-                </div>
-                <input
-                  id="uml-reference-image"
-                  type="file"
-                  accept="image/*"
-                  aria-label="Pilih gambar diagram referensi"
-                  onChange={(e) => setUmlReferenceImage(e.target.files?.[0] || null)}
-                  style={{ width: '100%', marginBottom: '10px' }}
-                />
-                {umlReferenceImage && (
-                  <div style={{ fontSize: '0.76rem', fontWeight: 600, color: '#475569' }}>
-                    File aktif: {umlReferenceImage.name}
-                  </div>
-                )}
-              </div>
-              <button 
-                onClick={handleAnalyzeReferenceImage}
-                disabled={isAnalyzingImage || !umlReferenceImage}
-                style={{ 
-                  background: (isAnalyzingImage || !umlReferenceImage) ? '#cbd5e1' : '#0f172a',
-                  border: 'none', 
-                  color: 'white', 
-                  padding: '0 1rem', 
-                  width: '100%', 
-                  height: '44px', 
-                  borderRadius: '8px',
-                  fontSize: '0.88rem',
-                  fontWeight: 700, 
-                  display: 'flex', 
-                  justifyContent: 'center', 
-                  alignItems: 'center', 
-                  gap: '8px',
-                  cursor: (isAnalyzingImage || !umlReferenceImage) ? 'not-allowed' : 'pointer',
-                  marginBottom: '10px'
-                }}
-              >
-                {isAnalyzingImage ? <><BrainCircuit size={18} /> Analisis...</> : <><Upload size={18} /> Analisis Gambar UML</>}
-              </button>
-              
-              <label htmlFor="uml-ai-prompt" style={{ display: 'block', color: '#334155', fontSize: '0.82rem', fontWeight: 700, marginBottom: '6px' }}>
-                Kebutuhan diagram
-              </label>
-              <textarea
-                id="uml-ai-prompt"
-                value={aiPrompt}
-                onChange={(e) => setAiPrompt(e.target.value.slice(0, 6000))}
-                placeholder="Deskripsikan diagram atau perubahan yang Anda inginkan..."
-                maxLength={6000}
-                aria-describedby="uml-prompt-counter"
-                disabled={isGeneratingAI}
-                style={{ 
-                  width: '100%', 
-                  minHeight: '100px', 
-                  padding: '12px', 
-                  fontSize: '0.9rem', 
-                  borderRadius: '8px', 
-                  border: '1px solid #cbd5e1', 
-                  resize: 'vertical',
-                  marginBottom: '1rem',
-                  outline: 'none',
-                  boxSizing: 'border-box'
-                }}
-                onFocus={(e) => e.target.style.borderColor = '#6366f1'}
-                onBlur={(e) => e.target.style.borderColor = '#cbd5e1'}
-              />
-              <div id="uml-prompt-counter" style={{ marginTop: '-0.7rem', marginBottom: '0.8rem', textAlign: 'right', color: '#64748b', fontSize: '0.72rem' }}>
-                {aiPrompt.length.toLocaleString('id-ID')} / 6.000 karakter
-              </div>
-            </div>
-
-            {/* Tombol aksi selalu terlihat walau isi modal panjang */}
-            <div style={{ padding: '0.75rem 1.5rem 1.25rem', borderTop: '1px solid #e2e8f0', background: 'white', flexShrink: 0 }}>
-              <button 
-                onClick={handleGenerateAI}
-                disabled={isGeneratingAI || !aiPrompt.trim() || aiNeedsAnswers}
-                style={{ 
-                  background: (isGeneratingAI || aiNeedsAnswers) ? '#94a3b8' : 'linear-gradient(to right, #4f46e5, #7c3aed)',
-                  border: 'none', 
-                  color: 'white', 
-                  padding: '0 1.5rem', 
-                  width: '100%', 
-                  height: '44px', 
-                  borderRadius: '8px',
-                  fontSize: '0.95rem',
-                  fontWeight: 600, 
-                  display: 'flex', 
-                  justifyContent: 'center', 
-                  alignItems: 'center', 
-                  gap: '8px',
-                  cursor: (isGeneratingAI || !aiPrompt.trim() || aiNeedsAnswers) ? 'not-allowed' : 'pointer'
-                }}
-              >
-                {isGeneratingAI
-                  ? <><BrainCircuit size={18} /> Mikirin Diagram...</>
-                  : aiMode === 'clarify' && aiClarificationQuestions.length === 0
-                    ? <><BrainCircuit size={18} /> Tanya Dulu</>
-                    : <><BrainCircuit size={18} /> {aiMode === 'clarify' ? 'Lanjutkan Generate' : 'Generate / Update Diagram'}</>}
-              </button>
-            </div>
-          </div>
+      {isChatOpen && !cloudProject && (
+        <div role="alert" style={{ position: "fixed", right: 16, bottom: 16, zIndex: 1000, maxWidth: 360, background: "white", border: "1px solid #fecaca", borderRadius: 12, padding: "12px 14px", fontSize: "0.85rem", color: "#7f1d1d", boxShadow: "0 10px 30px rgba(15,23,42,0.2)" }}>
+          {cloudStatus === "loading" ? "Memuat proyek diagram…" : "Proyek diagram belum bisa dimuat dari server. Muat ulang halaman lalu coba lagi."}
+          <button type="button" onClick={() => setIsChatOpen(false)} style={{ marginLeft: 8, border: "none", background: "none", color: "#b91c1c", fontWeight: 700, cursor: "pointer" }}>Tutup</button>
         </div>
       )}
     </div>

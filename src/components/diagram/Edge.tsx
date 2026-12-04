@@ -1,6 +1,6 @@
 import React from 'react';
-import { DiagramEdge, DiagramNode } from '@/lib/types/diagram';
-import { routeEdge, type PlacedLabel } from '@/lib/uml/edge-route';
+import { DiagramEdge } from '@/lib/types/diagram';
+import type { EdgeRoute, PlacedLabel } from '@/lib/uml/edge-route';
 import { messageKind } from '@/lib/uml/sequence';
 import {
   EDGE_DASH,
@@ -13,16 +13,8 @@ import {
 
 interface EdgeProps {
   edge: DiagramEdge;
-  fromNode: DiagramNode;
-  toNode: DiagramNode;
-  nodes?: DiagramNode[];
-}
-
-interface EdgeLabelProps {
-  edge: DiagramEdge;
-  fromNode: DiagramNode;
-  toNode: DiagramNode;
-  nodes?: DiagramNode[];
+  /** Rute dari routeAll (render-svg.ts): garis dan label sama persis dengan gambar laporan. */
+  route: EdgeRoute;
 }
 
 function LabelBox({ label }: { label: PlacedLabel }) {
@@ -64,12 +56,11 @@ function LabelBox({ label }: { label: PlacedLabel }) {
 }
 
 /**
- * Garis edge. Routing dihitung oleh edge-route.ts (sama dengan render-svg.ts)
+ * Garis edge. Rute dan posisi label dihitung routeAll (sama dengan render-svg.ts)
  * supaya tampilan editor = gambar di laporan. Marker panah didefinisikan sekali
  * di DiagramCanvas.
  */
-const Edge: React.FC<EdgeProps> = ({ edge, fromNode, toNode, nodes }) => {
-  const route = routeEdge(edge, fromNode, toNode, nodes);
+const Edge: React.FC<EdgeProps> = ({ edge, route }) => {
   const dashed = Boolean(edge.dashed) || ['return', 'create'].includes(messageKind(edge)) || ['dependency', 'realization'].includes(edge.relation ?? '');
   return (
     <g className="edge-group">
@@ -88,9 +79,9 @@ const Edge: React.FC<EdgeProps> = ({ edge, fromNode, toNode, nodes }) => {
 };
 
 /** Label edge, dirender di atas node (urutan sama dengan render-svg.ts). */
-export const EdgeLabel: React.FC<EdgeLabelProps> = ({ edge, fromNode, toNode, nodes }) => {
-  const { label, cardinalities } = routeEdge(edge, fromNode, toNode, nodes);
-  return <g>{label && <LabelBox label={label} />}{cardinalities?.map((c, i) => <text key={i} x={c.x} y={c.y} textAnchor="middle" fill={EDGE_STROKE} fontSize={15} fontFamily={FONT_FAMILY} stroke="white" strokeWidth={4} paintOrder="stroke">{c.text}</text>)}</g>;
+export const EdgeLabel: React.FC<{ route: EdgeRoute }> = ({ route }) => {
+  const { label, cardinalities } = route;
+  return <g>{label && <LabelBox label={label} />}{cardinalities?.map((c, i) => <text key={i} x={c.x} y={c.y} textAnchor="middle" fill={EDGE_STROKE} fontSize={20} fontFamily={FONT_FAMILY} stroke="white" strokeWidth={4} paintOrder="stroke">{c.text}</text>)}</g>;
 };
 
 export default Edge;

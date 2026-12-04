@@ -1,5 +1,6 @@
 import type { DiagramEdge, DiagramNode } from "../types/diagram";
 import type { DiagramType } from "../types/diagram";
+import { measureText } from "./text-fit";
 import { isStructuralType, layoutStructure, structuralSpecErrors, type StructureSpec } from "./structure";
 import { layoutSequence, messageKind, sequenceHeaderHeight, sequenceSpecErrors, type SequenceSpec } from "./sequence";
 import {
@@ -13,8 +14,11 @@ import {
   FLOW_TOP_Y,
   LANE_PAD,
   LANE_START_X,
-  LANE_WIDTH,
+  laneNodeMaxWidth,
+  laneWidthFor,
   NODE_MIN,
+  OUTSIDE_FONT,
+  OUTSIDE_LABEL_GAP,
   ROW_GAP,
   SIBLING_GAP,
   STACK_GAP,
@@ -22,22 +26,61 @@ import {
   USECASE_GAP,
   USECASE_TOP_Y,
 } from "./theme";
+import { UML_LIMITS, overLimitMessage } from "./limits";
 
 export type SupportedDiagramType = DiagramType;
 
-/** Tipe yang disebut eksplisit di prompt menang atas dropdown, supaya "buat use case ..." tidak jadi flowchart. */
+/** Frasa jelas (selalu bersama kata "diagram", kecuali singkatan baku) per tipe. */
+const STRONG_TYPE_PHRASES: [SupportedDiagramType, RegExp][] = [
+  ["class", /\bclass\s+diagram\b|\bdiagram\s+(?:class|kelas)\b/g],
+  ["state", /\bstate(?:\s*machine)?\s+diagram\b|\bstatechart\b|\bstate\s+machine\b|\bdiagram\s+(?:state|keadaan)\b/g],
+  ["erd", /\berd\b|\bentity[\s-]relationship\b|\bdiagram\s+(?:relasi\s+entitas|entitas\s+relasi)\b/g],
+  ["component", /\bcomponent\s+diagram\b|\bdiagram\s+(?:komponen|component)\b/g],
+  ["deployment", /\bdeployment\s+diagram\b|\bdiagram\s+(?:deployment|penyebaran)\b/g],
+  ["usecase", /\buse[\s-]?case\s+diagram\b|\bdiagram\s+use[\s-]?case\b/g],
+  ["sequence", /\bsequence\s+diagram\b|\bdiagram\s+(?:sequence|sekuens(?:ial)?|urutan)\b/g],
+  ["activity", /\bactivity\s+diagram\b|\bdiagram\s+(?:activity|aktivitas)\b|\bswimlane\b/g],
+  ["flowchart", /\bflow\s?chart\b|\bdiagram\s+(?:alir|alur)\b/g],
+];
+
+/** Sebutan singkat yang hampir selalu berarti tipe diagram (dipakai hanya bila tidak ada frasa jelas). */
+const WEAK_TYPE_PHRASES: [SupportedDiagramType, RegExp][] = [
+  ["usecase", /\buse[\s-]?case\b/g],
+  ["sequence", /\bsequence\b|\bsekuensial\b/g],
+  ["activity", /\bactivity\b/g],
+];
+
+/** Baris yang tampak seperti kode program (tidak ikut ditebak: `class`, `state`, `component` umum di kode). */
+const CODE_LINE = /[{};]\s*$|=>|^\s*(?:\/\/|\/\*|import\b|export\b|const\b|let\b|var\b|function\b|def\b|public\b|private\b|protected\b|return\b|package\b|namespace\b|using\b|#include\b|<\?php|<\/?[a-z][\w-]*[\s>])/i;
+
+/** Hapus blok kode (```...```) dan baris yang tampak seperti kode supaya hanya kalimat pengguna yang ditebak. */
+export function stripCodeForTypeGuess(prompt: string) {
+  return prompt
+    .replace(/```[\s\S]*?(?:```|$)/g, " ")
+    .split(/\r?\n/)
+    .filter((line) => !CODE_LINE.test(line))
+    .join("\n");
+}
+
+function firstMention(text: string, phrases: [SupportedDiagramType, RegExp][]) {
+  let best: { type: SupportedDiagramType; index: number } | null = null;
+  for (const [type, re] of phrases) {
+    re.lastIndex = 0;
+    const match = re.exec(text);
+    if (match && (!best || match.index < best.index)) best = { type, index: match.index };
+  }
+  return best?.type ?? null;
+}
+
+/**
+ * Tipe yang disebut eksplisit di prompt menang atas dropdown, supaya "buat use case ..." tidak jadi flowchart.
+ * Hanya frasa jelas yang dihitung ("component diagram", "diagram komponen"), bukan kata lepas seperti "state"
+ * atau "component". Bila dua tipe disebut, yang pertama muncul di kalimat yang dipakai
+ * ("activity diagram dari use case login" → activity). Kode yang ditempel tidak ikut ditebak.
+ */
 export function inferDiagramTypeFromPrompt(prompt: string): SupportedDiagramType | null {
-  const p = prompt.toLowerCase();
-  if (/\bclass\s+diagram\b|diagram\s+(class|kelas)\b/.test(p)) return "class";
-  if (/\bstate\b|diagram keadaan/.test(p)) return "state";
-  if (/\berd\b|entity.relationship/.test(p)) return "erd";
-  if (/\bcomponent\b|diagram komponen/.test(p)) return "component";
-  if (/\bdeployment\b|diagram penyebaran/.test(p)) return "deployment";
-  if (/\buse\s?-?case\b|\busecase\b/.test(p)) return "usecase";
-  if (/\bsequence\b|\bsekuens(ial)?\b|diagram urutan/.test(p)) return "sequence";
-  if (/\bactivity\b|\baktivitas\b|swimlane/.test(p)) return "activity";
-  if (/\bflowchart\b|\bflow\s?chart\b|diagram alir/.test(p)) return "flowchart";
-  return null;
+  const text = stripCodeForTypeGuess(prompt).toLowerCase();
+  return firstMention(text, STRONG_TYPE_PHRASES) ?? firstMention(text, WEAK_TYPE_PHRASES);
 }
 
 export interface CompactStepLike {
@@ -143,8 +186,8 @@ export function validateSpec(spec: CompactSpecLike, diagramType: SupportedDiagra
     const usecases = spec.usecases || [];
     if (actors.length < 1) errors.push("Diagram use case wajib punya minimal satu aktor.");
     if (usecases.length < 1) errors.push("Diagram use case wajib punya minimal satu use case.");
-    if (actors.length > 6) errors.push("Diagram use case maksimal enam aktor agar tetap terbaca.");
-    if (usecases.length > 10) errors.push("Diagram use case maksimal sepuluh use case agar tetap terbaca.");
+    if (actors.length > UML_LIMITS.actors) errors.push(overLimitMessage("Aktor", actors.length, UML_LIMITS.actors));
+    if (usecases.length > UML_LIMITS.usecases) errors.push(overLimitMessage("Use case", usecases.length, UML_LIMITS.usecases));
 
     const duplicateActorIds = findDuplicates(actors.map((actor) => actor.id));
     const duplicateUsecaseIds = findDuplicates(usecases.map((usecase) => usecase.id));
@@ -188,9 +231,8 @@ export function validateSpec(spec: CompactSpecLike, diagramType: SupportedDiagra
     const participants = spec.participants || [];
     const messages = spec.messages || [];
     if (participants.length < 2) errors.push("Sequence diagram wajib punya minimal dua participant.");
-    if (participants.length > 6) errors.push("Sequence diagram maksimal enam participant agar tetap rapi.");
     if (messages.length < 4) errors.push("Sequence diagram wajib punya minimal empat message agar interaksi utamanya utuh.");
-    if (messages.length > 12) errors.push("Sequence diagram maksimal dua belas message agar tetap terbaca.");
+    // Batas jumlah participant/pesan diperiksa di sequenceSpecErrors (di bawah) agar tidak tercatat dua kali.
 
     const duplicateParticipantIds = findDuplicates(participants.map((participant) => participant.id));
     if (duplicateParticipantIds.length) {
@@ -237,7 +279,8 @@ export function validateSpec(spec: CompactSpecLike, diagramType: SupportedDiagra
   const ends = steps.filter((step) => step.type === "end");
 
   if (steps.length < 4) errors.push("Diagram alur terlalu pendek. Minimal empat langkah.");
-  if (steps.length > 18) errors.push("Diagram alur terlalu panjang. Pecah menjadi beberapa diagram agar tetap terbaca.");
+  if (steps.length > UML_LIMITS.flowSteps) errors.push(overLimitMessage("Langkah diagram alur", steps.length, UML_LIMITS.flowSteps));
+  if ((spec.lanes?.length ?? 0) > UML_LIMITS.lanes) errors.push(overLimitMessage("Lane", spec.lanes!.length, UML_LIMITS.lanes));
   if (starts.length !== 1) errors.push("Flowchart/activity wajib punya tepat satu start.");
   if (ends.length < 1) errors.push("Flowchart/activity wajib punya minimal satu end.");
 
@@ -325,7 +368,6 @@ export function validateSpec(spec: CompactSpecLike, diagramType: SupportedDiagra
     if (lanes.length < 2) {
       errors.push("Activity diagram wajib punya minimal dua lane agar tanggung jawab aktor dan sistem jelas.");
     }
-    if (lanes.length > 5) errors.push("Activity diagram maksimal lima lane agar tetap terbaca.");
     const duplicateLanes = findDuplicates(lanes);
     if (duplicateLanes.length) errors.push(`Nama lane duplikat: ${duplicateLanes.join(", ")}.`);
     const knownLanes = new Set(lanes);
@@ -535,17 +577,58 @@ function layoutFlow(nodes: DiagramNode[], edges: DiagramEdge[], laneNames: strin
     if (!changed) break;
   }
 
+  // Prototipe cetak: kolom cabang dihitung ulang supaya jalur utama tetap lurus di tengah.
+  //  - Cabang keputusan yang jalurnya paling panjang ke akhir proses = jalur utama (tetap di kolom induk);
+  //    cabang lain ke samping (Ya kanan, Tidak kiri).
+  //  - Node pertemuan (≥2 panah masuk) kembali ke kolom tengah rata-rata induknya.
+  //  Dulu setiap "Ya" bergeser ke kanan dan setiap "Tidak" ke kiri, sehingga jalur utama melebar ke samping dan
+  //  diagram menjadi lebar (skala cetak kecil).
+  {
+    const forwardOut = (id: string) => (nextById.get(id) || []).filter((edge) => !backEdges.has(edge.id));
+    const dist = new Map<string, number>();
+    const distTo = (id: string, seen = new Set<string>()): number => {
+      if (dist.has(id)) return dist.get(id)!;
+      if (seen.has(id)) return 0;
+      seen.add(id);
+      const value = Math.max(0, ...forwardOut(id).map((edge) => 1 + distTo(edge.toId, seen)));
+      dist.set(id, value);
+      return value;
+    };
+    const incomingForward = new Map<string, DiagramEdge[]>();
+    edges.forEach((edge) => {
+      if (backEdges.has(edge.id) || !nodeMap.has(edge.fromId) || !nodeMap.has(edge.toId) || edge.fromId === edge.toId) return;
+      incomingForward.set(edge.toId, [...(incomingForward.get(edge.toId) || []), edge]);
+    });
+    const shiftOf = (edge: DiagramEdge) => {
+      const siblings = forwardOut(edge.fromId);
+      if (siblings.length < 2) return 0;
+      const main = [...siblings].sort((a, b) => distTo(b.toId) - distTo(a.toId))[0];
+      if (main.id === edge.id) return 0;
+      const label = (edge.label || "").toLowerCase();
+      return label === "tidak" || label === "no" || edge.direction === "left" ? -1 : 1;
+    };
+    const ordered = [...nodes].sort((a, b) => (layer.get(a.id) || 0) - (layer.get(b.id) || 0));
+    for (const node of ordered) {
+      const incoming = incomingForward.get(node.id) || [];
+      if (!incoming.length) { bias.set(node.id, 0); continue; }
+      const proposals = incoming.map((edge) => (bias.get(edge.fromId) || 0) + shiftOf(edge));
+      const value = incoming.length === 1 ? proposals[0] : Math.trunc(proposals.reduce((s, v) => s + v, 0) / proposals.length);
+      bias.set(node.id, Math.max(-1, Math.min(1, value)));
+    }
+  }
+
   // 3) Kelompokkan per (lane/kolom, layer). Grup yang tidak muat berjajar di lane ditumpuk
   //    vertikal → tinggi tumpukan ikut menentukan tinggi baris (baris berikutnya tidak naik
   //    menimpa tumpukan).
   const maxLayer = Math.max(...Array.from(layer.values()));
   const hasLanes = laneNames.length > 0;
+  const laneWidth = laneWidthFor(laneNames.length);
   const laneIndex = (lane?: string) => {
     const index = laneNames.indexOf(lane || laneNames[0]);
     return index >= 0 ? index : 0;
   };
   const groupCenterX = (node: FlowNode) => {
-    if (hasLanes) return LANE_START_X + laneIndex(node.lane) * LANE_WIDTH + LANE_WIDTH / 2;
+    if (hasLanes) return LANE_START_X + laneIndex(node.lane) * laneWidth + laneWidth / 2;
     return FLOW_CENTER_X + (bias.get(node.id) || 0) * BRANCH_COLUMN;
   };
   const groups = new Map<string, FlowNode[]>();
@@ -555,7 +638,7 @@ function layoutFlow(nodes: DiagramNode[], edges: DiagramEdge[], laneNames: strin
     list.push(node);
     groups.set(key, list);
   }
-  const laneSlotWidth = LANE_WIDTH - LANE_PAD * 2;
+  const laneSlotWidth = laneNodeMaxWidth(laneWidth);
   const stacked = new Set<FlowNode[]>();
   const rowHeight = new Array<number>(maxLayer + 1).fill(NODE_MIN.rect.height);
   for (const list of groups.values()) {
@@ -574,7 +657,9 @@ function layoutFlow(nodes: DiagramNode[], edges: DiagramEdge[], laneNames: strin
   let cursorY = FLOW_TOP_Y;
   for (let l = 0; l <= maxLayer; l += 1) {
     rowY[l] = cursorY;
-    cursorY += rowHeight[l] + ROW_GAP;
+    // Prototipe cetak: di bawah belah ketupat diberi ruang untuk label "Ya/Tidak" agar tidak menempel kotak.
+    const hasDecision = Array.from(nodeMap.values()).some((node) => node.type === "decision" && (layer.get(node.id) || 0) === l);
+    cursorY += rowHeight[l] + ROW_GAP + (hasDecision ? 34 : 0);
   }
 
   // 4) Tempatkan: berjajar horizontal (dipusatkan di baris) atau tumpuk vertikal.
@@ -600,7 +685,7 @@ function layoutFlow(nodes: DiagramNode[], edges: DiagramEdge[], laneNames: strin
     }
     if (hasLanes) {
       // Jaga node tetap di dalam kotak lane-nya.
-      const laneLeft = LANE_START_X + laneIndex(first.lane) * LANE_WIDTH + LANE_PAD;
+      const laneLeft = LANE_START_X + laneIndex(first.lane) * laneWidth + LANE_PAD;
       const laneRight = laneLeft + laneSlotWidth;
       for (const node of list) {
         node.x = Math.max(laneLeft, Math.min(laneRight - node.width, node.x));
@@ -639,12 +724,75 @@ function layoutUseCase(nodes: DiagramNode[], edges: DiagramEdge[]) {
   const actors = mapped.filter((node) => node.type === "actor");
   const nodeById = new Map(mapped.map((node) => [node.id, node]));
 
-  let nextUsecaseY = USECASE_TOP_Y;
-  usecases.forEach((node) => {
-    node.x = USECASE_CENTER_X - node.width / 2;
-    node.y = nextUsecaseY;
-    nextUsecaseY += node.height + USECASE_GAP;
-  });
+  // Prototipe cetak: aktor yang berbagi use case ditaruh di sisi berlawanan (kiri/kanan), sehingga garis ke
+  // use case bersama datang dari dua arah dan tidak saling menyilang. Sisi dari AI dipakai sebagai urutan awal.
+  if (actors.length > 1) {
+    const ucsOf = (actor: DiagramNode) => new Set(edges.filter((e) => e.fromId === actor.id || e.toId === actor.id).map((e) => (e.fromId === actor.id ? e.toId : e.fromId)));
+    const sets = new Map(actors.map((a) => [a.id, ucsOf(a)]));
+    const shared = (a: DiagramNode, b: DiagramNode) => [...sets.get(a.id)!].filter((id) => sets.get(b.id)!.has(id)).length;
+    const order = [...actors].sort((a, b) => sets.get(b.id)!.size - sets.get(a.id)!.size);
+    const placedSide: Record<"left" | "right", DiagramNode[]> = { left: [], right: [] };
+    for (const actor of order) {
+      const cost = (side: "left" | "right") => placedSide[side].reduce((s, other) => s + shared(actor, other), 0) * 10 + placedSide[side].length;
+      const preferred = actor.side === "right" ? "right" : "left";
+      const other = preferred === "left" ? "right" : "left";
+      const side = cost(other) < cost(preferred) ? other : preferred;
+      actor.side = side;
+      placedSide[side].push(actor);
+    }
+  }
+  // Use case dikelompokkan menurut sisi aktornya (kiri, bersama, kanan).
+  // Catatan: tata letak dua kolom pernah dicoba; diagram jadi lebih lebar tetapi garis menyilang kolom.
+  const sideOf = (uc: DiagramNode) => {
+    const sides = new Set(edges.filter((e) => e.fromId === uc.id || e.toId === uc.id)
+      .map((e) => nodeById.get(e.fromId === uc.id ? e.toId : e.fromId))
+      .filter((n): n is NonNullable<typeof n> => n?.type === "actor")
+      .map((n) => (n.side === "right" ? "right" : "left")));
+    return sides.size === 1 ? [...sides][0] : "both";
+  };
+  const left = usecases.filter((u) => sideOf(u) === "left");
+  const right = usecases.filter((u) => sideOf(u) === "right");
+  const both = usecases.filter((u) => sideOf(u) === "both");
+  // Dua kolom dicoba lalu dibatalkan: garis dari aktor ke use case bersama menembus oval kolom lain.
+  // Satu kolom + pemecahan otomatis per kelompok aktor lebih rapi.
+  const twoColumns = false;
+  if (twoColumns) {
+    const ucW = Math.max(...usecases.map((u) => u.width));
+    const leftX = ACTOR_LEFT_X + 85 + ucW / 2;
+    const rightX = leftX + ucW + 30;
+    let y = USECASE_TOP_Y - 40;
+    both.forEach((node) => {
+      node.x = (leftX + rightX) / 2 - node.width / 2;
+      node.y = y;
+      y += node.height + USECASE_GAP;
+    });
+    let ly = y, ry = y;
+    left.forEach((node) => { node.x = leftX - node.width / 2; node.y = ly; ly += node.height + USECASE_GAP; });
+    right.forEach((node) => { node.x = rightX - node.width / 2; node.y = ry; ry += node.height + USECASE_GAP; });
+    actors.forEach((node) => { if (node.side === "right") node.x = rightX + ucW / 2 + 38; });
+  } else {
+    // Urutan: use case aktor kiri, use case bersama di tengah, use case aktor kanan → garis tidak menyilang.
+    // Semua oval satu kolom dibuat sama lebar: ujung kiri/kanannya segaris sehingga garis dari aktor
+    // ke oval mana pun lewat di luar oval lain.
+    const ucWidth = Math.max(...usecases.map((u) => u.width));
+    let nextUsecaseY = USECASE_TOP_Y;
+    // Use case dikelompokkan per aktor (urutan aktor di sisinya) supaya garis tiap aktor tidak melintasi aktor lain.
+    const rankOf = (uc: DiagramNode, side: "left" | "right") => {
+      const sideActors = actors.filter((a) => (a.side === "right" ? "right" : "left") === side);
+      const ranks = edges.filter((e) => e.fromId === uc.id || e.toId === uc.id)
+        .map((e) => sideActors.findIndex((a) => a.id === (e.fromId === uc.id ? e.toId : e.fromId)))
+        .filter((r) => r >= 0);
+      return ranks.length ? ranks.reduce((s, r) => s + r, 0) / ranks.length : 0;
+    };
+    const byRank = (side: "left" | "right") => (a: DiagramNode, b: DiagramNode) => rankOf(a, side) - rankOf(b, side);
+    [...[...left].sort(byRank("left")), ...both, ...[...right].sort(byRank("right"))].forEach((node) => {
+      node.width = ucWidth;
+      node.x = USECASE_CENTER_X + 40 - node.width / 2;
+      node.y = nextUsecaseY;
+      nextUsecaseY += node.height + USECASE_GAP;
+    });
+  }
+  const rightActorX = twoColumns ? (actors.find((a) => a.side === "right")?.x ?? ACTOR_RIGHT_X) : ACTOR_RIGHT_X + 80;
 
   const desiredActorPositions = actors.map((node, index) => {
     const side = node.side === "right" ? "right" : "left";
@@ -662,12 +810,51 @@ function layoutUseCase(nodes: DiagramNode[], edges: DiagramEdge[]) {
       .filter((item) => item.side === side)
       .sort((left, right) => left.desiredY - right.desiredY)
       .forEach(({ node, desiredY }) => {
-        node.x = side === "right" ? ACTOR_RIGHT_X : ACTOR_LEFT_X;
+        node.x = side === "right" ? rightActorX : ACTOR_LEFT_X;
         node.y = Math.max(desiredY, cursorY);
         // Label aktor ada di bawah figur → beri ruang sebelum aktor berikutnya.
-        cursorY = node.y + node.height + ACTOR_GAP + 24;
+        cursorY = node.y + node.height + ACTOR_GAP + 40;
       });
   });
+
+  // Prototipe cetak: garis ke use case di bawah aktor tidak boleh mencoret nama aktor (nama ada di bawah figur).
+  // Pertama aktor diturunkan (garis ke atas tidak pernah melewati nama); bila belum cukup, aktor digeser menjauh.
+  for (const actor of actors) {
+    const left = actor.side !== "right";
+    const lines = actor.lines?.length ? actor.lines : [actor.text];
+    const half = Math.max(...lines.map((l) => measureText(l, OUTSIDE_FONT, true))) / 2;
+    const linked = usecases.filter((u) => edges.some((e) => (e.fromId === actor.id && e.toId === u.id) || (e.toId === actor.id && e.fromId === u.id)));
+    if (!linked.length) continue;
+    const tipX = left ? Math.min(...linked.map((u) => u.x)) : Math.max(...linked.map((u) => u.x + u.width));
+    const needAt = (y: number) => {
+      const anchorY = y + 30, labelTop = y + actor.height + OUTSIDE_LABEL_GAP - 4;
+      let need = 0;
+      for (const u of linked) {
+        const dy = u.y + u.height / 2 - anchorY;
+        if (dy <= labelTop - anchorY) continue;
+        // Pada ketinggian atas nama, garis harus sudah lebih jauh dari pusat aktor daripada tepi nama.
+        need = Math.max(need, ((half - 22 + 6) * dy) / (labelTop - anchorY));
+      }
+      return need;
+    };
+    const dxOf = () => { const cx = actor.x + actor.width / 2; return left ? tipX - (cx + 22) : cx - 22 - tipX; };
+    const lowest = Math.max(...linked.map((u) => u.y + u.height / 2)) - 30;
+    while (needAt(actor.y) > dxOf() && actor.y < lowest) actor.y += 8;
+    const need = needAt(actor.y), dx = dxOf();
+    if (dx < need) actor.x += left ? -(need - dx) : need - dx;
+  }
+  // Aktor sisi yang sama: jaga jarak vertikal setelah diturunkan.
+  (["left", "right"] as const).forEach((side) => {
+    let cursor = -Infinity;
+    actors.filter((a) => (a.side === "right" ? "right" : "left") === side).sort((a, b) => a.y - b.y).forEach((a) => {
+      a.y = Math.max(a.y, cursor);
+      cursor = a.y + a.height + ACTOR_GAP + 40;
+    });
+  });
+  // Aktor di sisi yang sama disejajarkan (x sama) supaya garis aktor satu tidak memotong aktor lain.
+  const lefts = actors.filter((a) => a.side !== "right"), rights = actors.filter((a) => a.side === "right");
+  if (lefts.length > 1) { const x = Math.min(...lefts.map((a) => a.x)); lefts.forEach((a) => { a.x = x; }); }
+  if (rights.length > 1) { const x = Math.max(...rights.map((a) => a.x)); rights.forEach((a) => { a.x = x; }); }
 
   return mapped;
 }

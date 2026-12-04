@@ -95,3 +95,18 @@ export function reconcileFigurePlaceholders(markdown: string, assets: readonly F
   }
   return { markdown: result.join("\n"), insertedTitles };
 }
+
+/** Ganti penanda gambar diagram yang dipecah dengan satu penanda per bagian, keterangannya diberi "(bagian n dari m)". */
+export function expandSplitFigures(markdown: string, knownTitles: string[], splitTitles: Map<string, string[]>): string {
+  if (!splitTitles.size) return markdown;
+  const lines = markdown.split("\n");
+  for (const figure of figurePlaceholders(markdown, knownTitles).reverse()) {
+    const titles = splitTitles.get(figure.key);
+    if (!titles) continue;
+    const caption = figure.caption || figure.title;
+    const replacement = titles.flatMap((title, i) => [`[Gambar: ${title} - ${caption} (bagian ${i + 1} dari ${titles.length})]`, ""]);
+    if (figure.trailing) replacement.push(figure.trailing);
+    lines.splice(figure.line, 1, ...replacement);
+  }
+  return lines.join("\n");
+}

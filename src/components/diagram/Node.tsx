@@ -43,7 +43,8 @@ const Node: React.FC<NodeProps> = ({ node, isSelected, isConnectSource, onClick,
     switch (type) {
       case 'start':
       case 'end':
-        // Terminator (Mulai/Selesai): satu oval bergaris tunggal. Ukuran oval
+      case 'connector':
+        // Terminator (Mulai/Selesai) dan konektor huruf (diagram dipecah): satu oval bergaris tunggal. Ukuran oval
         // dihitung dari panjang label (lihat terminatorSize) supaya teks tidak keluar.
         return (
           <ellipse

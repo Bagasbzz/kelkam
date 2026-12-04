@@ -4,6 +4,7 @@ import type { DiagramNode } from "../src/lib/types/diagram.ts";
 import { isStructuralType, layoutStructure, orderStructureNodes, STRUCTURAL_TYPES, structuralSpecErrors, structuralTextSections, structureToDiagram, type StructureSpec } from "../src/lib/uml/structure.ts";
 import { isStructuralNode, structuralShapes } from "../src/lib/uml/structure-shapes.ts";
 import { measureText } from "../src/lib/uml/text-fit.ts";
+import { UML_LIMITS } from "../src/lib/uml/limits.ts";
 
 const overlaps = (a: DiagramNode, b: DiagramNode) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 const classSpec: StructureSpec = {
@@ -39,8 +40,8 @@ test("malformed JSON, duplicate ids, dangling references and limits fail without
   for (const spec of [
     { elements: [{ id: "a", name: "A" }, { id: "a", name: "B" }] },
     { elements: [{ id: "a", name: "A" }], relations: [{ from: "a", to: "missing" }] },
-    { elements: Array.from({ length: 19 }, (_, i) => ({ id: String(i), name: `Class ${i}` })) },
-    { elements: [{ id: "a", name: "A" }], relations: Array.from({ length: 37 }, () => ({ from: "a", to: "a" })) },
+    { elements: Array.from({ length: UML_LIMITS.elements + 1 }, (_, i) => ({ id: String(i), name: `Class ${i}` })) },
+    { elements: [{ id: "a", name: "A" }], relations: Array.from({ length: UML_LIMITS.relations + 1 }, () => ({ from: "a", to: "a" })) },
   ]) assert.throws(() => structureToDiagram(spec, "class"));
 });
 
@@ -143,7 +144,8 @@ test("long text is wrapped without truncating members or overflowing measured co
   const sections = structuralTextSections(node);
   assert.equal(sections.find((section) => section.kind === "title")!.lines.join(""), name);
   assert.equal(sections.find((section) => section.kind === "attributes")!.lines.join("").replace(/\s/g, ""), attribute.repeat(12).replace(/\s/g, ""));
-  assert.equal(sections.reduce((sum, section) => sum + section.height, 0), node.height);
+  // Tinggi kotak dibulatkan ke piksel utuh (U3), selisih dengan jumlah bagian < 1 px.
+  assert.ok(Math.abs(sections.reduce((sum, section) => sum + section.height, 0) - node.height) < 1);
   for (const section of sections) for (const line of section.lines) assert.ok(measureText(line, section.fontSize, section.bold) <= node.width - 24);
   for (const shape of structuralShapes(node).filter((shape) => shape.tag === "text")) {
     assert.ok(Number(shape.attrs.y) > node.y && Number(shape.attrs.y) < node.y + node.height);

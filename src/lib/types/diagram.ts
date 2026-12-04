@@ -2,7 +2,8 @@ export type NodeType =
   | 'start' | 'end' | 'process' | 'decision' | 'actor' | 'usecase' | 'system' | 'activity' | 'fork' | 'join' | 'lifeline'
   // Elemen pendukung sequence diagram (posisinya mengikuti lifeline di attachTo).
   | 'activation' | 'fragment' | 'note' | 'ref'
-  | 'class' | 'state' | 'initial' | 'final' | 'entity' | 'component' | 'interface' | 'device' | 'execution' | 'artifact';
+  | 'class' | 'state' | 'initial' | 'final' | 'entity' | 'component' | 'interface' | 'device' | 'execution' | 'artifact'
+  | 'connector';
 
 export type RelationKind = 'association' | 'inheritance' | 'realization' | 'aggregation' | 'composition' | 'dependency' | 'transition' | 'communication';
 
@@ -59,6 +60,8 @@ export interface DiagramNode {
   operations?: string[];
   stereotype?: string;
   parentId?: string;
+  /** Elemen dari bagian lain (diagram dipecah untuk cetak), digambar kotak nama bergaris putus. */
+  ghost?: boolean;
 }
 
 export interface DiagramEdge {

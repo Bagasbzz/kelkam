@@ -33,7 +33,7 @@ import { AiBudgetError, runWithAiOwner } from "@/lib/server/ai-budget";
 import { maintenanceBlocks } from "@/lib/server/maintenance";
 import { providerFailureDiagnostic } from "./provider-diagnostics";
 
-export type AgentKind = "laporan" | "tugas" | "presentasi";
+export type AgentKind = "laporan" | "tugas" | "presentasi" | "diagram";
 export type AgentRunStatus = "queued" | "running" | "paused" | "waiting_user" | "done" | "failed" | "cancelled";
 export type Msg = OpenAI.Chat.Completions.ChatCompletionMessageParam;
 
@@ -257,6 +257,8 @@ async function loadDriver(kind: AgentKind): Promise<AgentDriver> {
   if (kind === "laporan") return (await import("@/lib/server/laporan/assistant")).laporanAgentDriver;
   if (kind === "tugas") return (await import("@/lib/server/tugas/assistant")).tugasAgentDriver;
   if (kind === "presentasi") return (await import("@/lib/server/presentasi/assistant")).presentasiAgentDriver;
+  // Chat AI Diagram (U2, izin pemilik 2026-12-04 untuk perubahan minimal ini).
+  if (kind === "diagram") return (await import("@/lib/server/diagram/assistant")).diagramAgentDriver;
   throw new Error(`Jenis agent tidak dikenal: ${kind}`);
 }
 

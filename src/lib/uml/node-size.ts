@@ -164,9 +164,12 @@ function computeNodeSize(type: string, label: string, maxWidth: number): NodeSiz
     case "usecase":
       return sizeCurved(type, label, NODE_MIN.usecase, Math.min(maxWidth, USECASE_MAX_WIDTH) - NODE_SLACK.x, 0.6, NODE_TARGET_FONT)
         ?? { width: USECASE_MAX_WIDTH, height: 120 };
-    case "decision":
-      return sizeCurved(type, label, NODE_MIN.decision, maxWidth - NODE_SLACK.x, 0.62, NODE_TARGET_FONT)
-        ?? { width: maxWidth, height: 136 };
+    case "decision": {
+      // Prototipe cetak: belah ketupat butuh ruang lebih; tanpa lane boleh 60 px lebih lebar dari kotak biasa.
+      const decisionMax = maxWidth >= NODE_MAX_WIDTH ? maxWidth + 60 : maxWidth;
+      return sizeCurved(type, label, NODE_MIN.decision, decisionMax - NODE_SLACK.x, 0.62, NODE_TARGET_FONT)
+        ?? { width: decisionMax, height: 136 };
+    }
     default:
       return sizeRect(type, label, maxWidth, NODE_TARGET_FONT) ?? { width: maxWidth, height: 96 };
   }

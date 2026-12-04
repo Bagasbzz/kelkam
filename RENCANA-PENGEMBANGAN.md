@@ -7,7 +7,7 @@
 > Aturan dari pemilik: tahap rancangan **bukan izin implementasi**. Jangan ubah kode, database,
 > atau konfigurasi untuk fitur di bawah sampai pemilik meminta secara eksplisit.
 
-Terakhir diperbarui: 2026-11-29
+Terakhir diperbarui: 2026-12-02
 
 ---
 
@@ -85,6 +85,7 @@ Terakhir diperbarui: 2026-11-29
 | K29 | Penyedia gambar | Konfigurasi gambar dipisah dari teks (`AI_IMAGE_BASE_URL`, `AI_IMAGE_API_KEY`, `AI_MODEL_IMAGE`; env diisi pemilik). Mutu dreamshaper-8-lcm (gratis di z0ne) diuji dulu oleh pemilik sebelum dipakai. | Disetujui 2026-11-29 |
 | K30 | Batas output bab | Bab Laporan mode lengkap 8.000 → 16.000 token, turun otomatis ke 8.000 bila provider menolak (bagian 30). | Disetujui 2026-11-29 |
 | K31 | Batas output Presentasi & Diagram | Auditor Presentasi 2.000 → 4.000 token + JSON terpotong diselamatkan; spec UML 2.800 → 6.000; spec diagram konsep 1.800 → 4.000. Tujuannya mengurangi panggilan perbaikan/cadangan, bukan mengurangi mutu (bagian 31). | Disetujui 2026-11-30 |
+| K32 | Aturan cetak diagram | **Dikunci** sesuai contoh `contoh-diagram-baru.docx` (bagian 36.3): teks kotak ≥ 10 pt, teks garis ≥ 9 pt, audit kerapian wajib 0 masalah, diagram besar memakai **keduanya** (AI merencanakan per modul/skenario, sequence maks. 4–5 peserta + pemecahan otomatis sebagai cadangan). Urutan kerja U1 → U3 → U2. | Disetujui 2026-12-02 ("oke bisa eksekusi") |
 
 ## 4. Rancangan ringkas per fitur
 
@@ -1557,6 +1558,369 @@ baru tanpa slide demo). Tanpa panggilan API sungguhan.
 **Belum dikerjakan (perlu persetujuan):** P4 keandalan (buang `commit_deck` dari tools chat, dll.), P5 pesan error
 dan "Coba lagi", P6 uji animasi per preset di PowerPoint.
 
+## 36. Diagram (`/uml-builder`): audit, chat AI, dan keterbacaan saat dicetak (permintaan 2026-12-01; U1 DIKERJAKAN 2026-12-02, U3 DIKERJAKAN 2026-12-04, U2 DIKERJAKAN 2026-12-04)
+
+**Permintaan pemilik:**
+- AI pembuat diagram sering gagal dan notifikasinya tidak menjelaskan masalah yang sebenarnya.
+- Ubah menjadi chat penuh seperti Laporan: bisa saling membalas, AI menjelaskan masalahnya, mudah revisi bolak-balik.
+- Lebih sederhana: bisa memasukkan referensi (gambar) atau kode; bisa membuat satu diagram sesuai prompt atau banyak
+  diagram sekaligus bila pengguna memasukkan kode lengkap; AI mengirim rencana daftar diagram dulu.
+- Audit apakah semua fitur diagram berjalan.
+- Diagram harus tetap jelas saat masuk laporan dan dicetak (tidak bisa di-zoom): teks di dalam kotak lebih besar,
+  ruang kosong sedikit, padat tetapi enak dilihat. Diagram yang terlalu besar/panjang boleh dibagi menjadi 2 gambar
+  (atau lebih) asalkan rapi dan jelas.
+
+### 36.1 Hasil audit (kode dibaca, tidak diubah)
+
+Cara audit: membaca `pipeline.ts`, `diagram-guard.ts`, `theme.ts`, `render-svg.ts`, route `generate-uml` dan
+`analyze-uml-image`, `uml-builder/page.tsx`, ekspor DOCX; menjalankan tes UML (31/31 lulus); mengukur ukuran cetak
+diagram contoh secara offline (skrip sementara di luar repo, tanpa API). Belum diuji di browser dengan login dan AI
+sungguhan (kunci AI hanya ada di server).
+
+**A. Penyebab gagal generate yang ditemukan**
+1. **Pesan gagal umum.** Jawaban AI yang bukan JSON utuh (mis. terpotong) membuat `JSON.parse` melempar error, lalu
+   `errorToResult` hanya menulis "Gagal menghasilkan diagram. Coba lagi atau gunakan mode tanya dulu." Penyebab asli
+   (terpotong, tidak terbaca, ditolak provider) hanya ada di log server. `finish_reason` tidak diperiksa.
+2. **Batas jumlah elemen memotong diagram diam-diam.** Flowchart/activity dipotong 18 langkah di `normalizeSpec`
+   lalu 16 langkah di `specToDiagram` (angkanya berbeda); use case 10, sequence 12 pesan, struktural 18 elemen.
+   Langkah yang terpotong masih dirujuk langkah lain, sehingga validasi gagal ("belum punya next yang valid", "tidak
+   terhubung dari start"), lalu panggilan perbaikan, lalu sering berakhir "belum lolos pemeriksaan kualitas".
+   Diagram dari kode lengkap hampir pasti melewati batas ini.
+3. **Tipe diagram salah tebak.** `inferDiagramTypeFromPrompt` mengalahkan pilihan dropdown dan memeriksa kata
+   berurutan: kata `component`, `state`, `deployment` di mana saja (umum di kode atau kalimat biasa) mengubah tipe;
+   "activity diagram dari use case login" menjadi use case karena use case diperiksa lebih dulu.
+4. **Prompt maksimal 6.000 karakter.** Kode tidak bisa ditempel; tidak ada unggah file kode/ZIP/dokumen.
+5. **Batas waktu.** Satu permintaan dibatasi 95 dtk (model utama 55 dtk, lalu model cepat). Diagram besar dengan
+   output s.d. 6.000 token mudah melewatinya; tidak ada cara melanjutkan.
+6. **Analisis gambar referensi.** Model vision (`AI_MODEL_REVIEW`) diberi `max_tokens` 900 dan batas 25 dtk.
+   Claude di MindAku bisa menghabiskan batas kecil untuk thinking lalu mengembalikan isi kosong (bagian 14); cadangan
+   otomatis di `client.ts` lalu memakai model cepat (deepseek) yang tidak menerima gambar, jadi gagal "Gagal
+   menganalisis gambar UML." Klien menerima semua jenis gambar s.d. 8 MB, server hanya PNG/JPEG/WebP s.d. 5 MB.
+7. **Pencatatan biaya.** Route `generate-uml` tidak memakai `gate.run`, sehingga pemakaian tercatat dengan nama
+   operasi umum `authenticated-request` (kemungkinan besar inilah sebab "Diagram/UML tidak muncul di ai_usage",
+   bagian 30).
+
+**B. Fitur editor**
+- Berjalan menurut kode dan tes: 9 jenis diagram, tambah elemen manual, hubungkan, rapikan, undo/redo, kosongkan,
+  panel samping, kirim ke Laporan/Studio, render laporan memakai renderer yang sama (`render-svg.ts`).
+- "Simpan Proyek" mengunduh JSON, tetapi **tidak ada tombol untuk membuka file itu lagi**.
+- Diagram hanya di localStorage, **satu diagram per jenis** (activity kedua menimpa yang pertama), tidak tersinkron
+  antarperangkat; judul dan lane tidak ikut tersimpan per jenis.
+- Ekspor PNG memakai SVG editor (bukan renderer laporan): kotak potong hanya dari node sehingga lane, label garis, dan
+  garis balik bisa terpotong; lebar minimum 800 px menambah ruang kosong; potongan tiap 2.000 px bisa membelah kotak.
+- Mode "Langsung Generate / Tanya Dulu" dan alur pertanyaan klarifikasi membingungkan (hasil gagal validasi pun
+  diubah menjadi "pertanyaan" generik).
+- AI belum bisa membuat `<<include>>`/`<<extend>>`, batas sistem pada use case, atau fork/join pada activity
+  (hanya manual).
+
+**C. Ukuran saat dicetak (area gambar A4 ±529 × 618 px, ukuran pt = px × skala × 0,75)**
+
+| Contoh | Ukuran asli (px) | Skala | Teks kotak saat dicetak |
+|---|---|---|---|
+| Flowchart 8 langkah | 548 × 1220 | 0,51 | ±8 pt |
+| Flowchart 16 langkah | 568 × 2596 | 0,24 | **±3,6 pt** |
+| Activity 2 lane, 10 langkah | 708 × 1346 | 0,46 | ±8,6 pt |
+| Activity 3 lane, 16 langkah | 1036 × 2110 | 0,29 | **±5,5 pt** |
+| Sequence 6 peserta, 12 pesan | 910 × 776 | 0,58 | label pesan 15 px → **±6,5 pt** |
+| Use case 4 aktor, 10 use case | 750 × 1612 | 0,38 | ±4,9–7,3 pt |
+| Class 18 elemen | 1197 × 952 | 0,44 | ±7,5 pt |
+| ERD 14 entitas | 1100 × 924 | 0,48 | ±8,1 pt |
+
+Kesimpulan: font di kanvas sudah besar (24–26 px), tetapi diagram tumbuh memanjang ke bawah dalam satu kolom
+sempit, sehingga Word mengecilkannya. Diagram sedang pun sudah di bawah 9 pt; diagram besar tidak terbaca.
+Ruang kosong terbesar ada di kiri-kanan diagram tinggi dan di jarak antarbaris.
+
+### 36.2 Usulan (menunggu persetujuan pemilik)
+
+**U1. Perbaikan cepat (tanpa mengubah tampilan besar)**
+1. Pesan gagal yang spesifik: bedakan "jawaban AI terpotong", "jawaban tidak terbaca", "waktu habis", "layanan AI
+   penuh", "diagram melanggar aturan: <daftar masalah dalam bahasa biasa>". Periksa `finish_reason`; JSON terpotong
+   diselamatkan bila bagian yang lengkap cukup.
+2. Tidak ada pemotongan diam-diam: bila elemen melebihi batas, sistem memecah menjadi beberapa diagram (U3) atau
+   memberi tahu pengguna, bukan membuang langkah.
+3. Tebak tipe hanya dari frasa jelas ("component diagram", "diagram komponen", dst.); bila ada dua tipe disebut,
+   pakai yang pertama muncul di kalimat; kode yang ditempel tidak ikut ditebak.
+4. Analisis gambar: `max_tokens` cukup untuk model vision, batas waktu lebih longgar, tanpa cadangan ke model yang
+   tidak menerima gambar; batas jenis/ukuran file klien disamakan dengan server.
+5. `generate-uml` dicatat dengan nama operasi sendiri di `ai_usage`.
+
+**U2. Chat AI Diagram (pengganti modal "AI UML Assistant")**
+- Tata letak seperti Laporan: panel chat di kiri, kanvas di kanan dengan tab per diagram dalam satu proyek
+  ("Use Case Sistem", "Activity Login", "ERD", ...). Editor manual tetap ada untuk koreksi kecil.
+- Satu kotak input + tombol lampiran: gambar referensi (PNG/JPG/WebP), file kode atau ZIP proyek, dokumen
+  DOCX/PDF, atau teks/kode yang ditempel. Pembaca bahan memakai ekstraktor yang sudah ada di Laporan (ZIP utuh,
+  dokumentasi dulu).
+- Alur:
+  - Permintaan satu diagram ("buat activity login") → langsung dibuat.
+  - Bahan besar atau permintaan banyak diagram → AI mengirim **kartu rencana**: daftar diagram (jenis, judul, cakupan,
+    file sumber). Pengguna mencentang/mengubah lewat chat, lalu AI membuat satu per satu dengan progres per diagram.
+    Satu diagram gagal tidak menghentikan yang lain; penyebabnya ditulis di chat dan ada tombol "Coba lagi".
+  - Revisi lewat chat ("tambah lupa password di activity login") → AI mengubah diagram itu saja (menerima isi diagram
+    saat ini), versi lama bisa dipulihkan.
+  - AI boleh bertanya bila memang perlu; mode "Langsung/Tanya Dulu" dihapus.
+- Teknis: memakai mesin `agent_runs` yang sama dengan Presentasi (berjalan per segmen, jadi tidak terkena batas
+  95 dtk), tool `readMaterial`, `proposePlan`, `writeDiagram` (spec satu diagram, divalidasi sistem; kesalahan
+  dikembalikan ke AI untuk diperbaiki dan dijelaskan ke pengguna), `askUser`. Proyek dan riwayat chat disimpan di
+  tabel `projects` (metadata), seperti Presentasi, **tanpa tabel baru**. `engine.ts` hanya dipakai, tidak diubah.
+- Diagram lama di localStorage dipindahkan sekali ke proyek baru; "Simpan Proyek" diganti simpan otomatis di server.
+- Tambahan simbol yang bisa dibuat AI: `<<include>>`/`<<extend>>` dan batas sistem (use case), fork/join (activity).
+
+**U3. Aturan cetak (berlaku untuk kanvas, ekspor PNG, DOCX Laporan, dan gambar di Presentasi)**
+- Ukuran teks minimum saat dicetak: label kotak ≥ 10 pt, label garis/pesan ≥ 9 pt (usulan angka, bisa diubah).
+- Padat: jarak antarbaris dan ruang dalam kotak dikurangi; teks label sequence dan kardinalitas dibesarkan
+  (15 → 18 px); tata letak mengikuti bentuk halaman A4 (lebih lebar, tidak satu kolom panjang), mis. use case dua
+  kolom, flowchart tanpa lane dengan cabang di samping.
+- Bila setelah dipadatkan teks masih di bawah batas minimum, diagram **dipecah otomatis** menjadi beberapa gambar:
+  - Flowchart/activity: dipotong di antara baris (tidak membelah kotak), garis yang terputus diberi konektor bulat
+    berhuruf (A, B, ...) sesuai notasi standar; lane diulang di setiap bagian.
+  - Sequence: dipotong per kelompok pesan, kepala peserta diulang di setiap bagian.
+  - Use case/class/ERD/komponen: dipecah per kelompok elemen yang saling terhubung; elemen penghubung ditampilkan
+    di kedua bagian.
+  - Keterangan: "Gambar 3.2 Activity Diagram Login (bagian 1 dari 2)", "(lanjutan)".
+- Pada bahan kode besar, AI sudah merencanakan diagram per modul sejak awal (lebih baik secara akademik), sehingga
+  pemecahan otomatis hanya cadangan.
+- Kanvas punya "Pratinjau cetak A4": menampilkan diagram dalam ukuran cetak sebenarnya dan peringatan bila akan
+  dipecah.
+
+**Urutan usulan:** U1 → U3 → U2 (U1 dan U3 langsung memperbaiki Laporan juga; U2 paling besar).
+
+**Perkiraan biaya U2:** per pesan chat ditambah prompt sistem dan definisi tool (sebagian terbaca dari cache).
+Proyek 6 diagram dari ZIP kode diperkirakan beberapa ratus rupiah s.d. ±Rp1.000 (Claude Sonnet, kurs K3); angka
+pasti dicek dari `ai_usage` setelah uji.
+
+**Pertanyaan untuk pemilik:**
+1. Setuju urutan U1 → U3 → U2?
+2. Batas minimum cetak 10 pt (kotak) dan 9 pt (garis) sudah cukup?
+3. Diagram besar: pecah otomatis dengan konektor (A, B) **dan** AI merencanakan per modul, atau salah satu saja?
+
+### 36.3 Contoh cetak untuk persetujuan (permintaan pemilik 2026-12-01, CONTOH SIAP, menunggu persetujuan untuk dikunci)
+
+Pemilik meminta contoh hasil semua jenis diagram dengan aturan yang direkomendasikan; bila disetujui, aturan dikunci.
+Juga meminta pendapat soal pemecahan diagram besar.
+
+**Cara membuat contoh (kode aplikasi tidak diubah):**
+- Salinan modul `src/lib/uml` di `tmp/proto-cetak/uml` (tidak di-commit) diberi aturan cetak; `tmp/proto-cetak/gen.ts`
+  membuat DOCX lewat `buildDocxDocument` dan `svgToPngServer` yang sama dengan ekspor Laporan (A4, margin 4-4-3-3).
+- 15 contoh realistis sistem pengaduan kampus (`tmp/proto-cetak/specs.ts`): flowchart, activity, use case, sequence,
+  class, ERD (sedang dan besar), state, component, deployment.
+- Hasil: `tmp/contoh-cetak-diagram/contoh-diagram-lama.docx` (renderer sekarang, pembanding) dan
+  `contoh-diagram-baru.docx` (usulan). PNG/SVG per gambar ada di folder yang sama.
+
+**Isi prototipe aturan cetak:**
+- Font: label garis 20 → 22 px, pesan sequence 15 → 20, label aktor 17 → 22, nama peserta sequence 16–20 → 22–24,
+  kardinalitas 15 → 20, fragment 14 → 20, catatan 15 → 20, isi class/ERD 16 → 21, judul class 20 → 23, judul lane 22 → 24.
+- Padat: jarak baris 36 → 28, ruang dalam kotak dikurangi, kotak tanpa lane lebih lebar (220 → 280; belah ketupat
+  +60) agar label lebih sedikit baris; lebar lane menyesuaikan jumlah lane (total ±780 px); use case dua kolom sesuai
+  sisi aktor; class/ERD memilih jumlah kolom yang paling cocok dengan bentuk halaman; nama camelCase boleh putus di
+  huruf kapital (Pengaduan/Controller); label pesan sequence boleh 3 baris tanpa mengecil, jarak baris menyesuaikan.
+- Rute garis class/ERD/komponen memilih jalur yang tidak menembus kotak lain (renderer sekarang sering menembus
+  kotak dan menumpuk label dengan kardinalitas, terlihat di contoh lama).
+- Pemeriksaan otomatis dari SVG: bila teks kotak < 10 pt atau teks garis < 9 pt, diagram dipecah (flowchart/activity
+  per baris + konektor huruf A, B; sequence per kelompok pesan, nomor pesan berlanjut; use case per kelompok aktor;
+  struktural per kelompok elemen, tetangga dari bagian lain tampil sebagai kotak nama saja).
+
+**Temuan dari contoh (putaran sebelum penyesuaian terakhir):**
+- Renderer sekarang: hanya 2 dari 15 contoh mencapai 9 pt; diagram besar 3,6–5,8 pt.
+- Prototipe: sebagian besar contoh 10–20 pt; diagram besar dipecah 2–3 bagian.
+- **Sequence 6 peserta tidak bisa mencapai 10 pt dengan memecah pesan** (masalahnya lebar, ±6–7 pt): ukuran cetak nama
+  peserta hampir tidak bergantung ukuran font, hanya pada jumlah peserta dan panjang nama. Jalan keluarnya hanya
+  (a) AI membatasi 4–5 peserta per sequence dan memecah per skenario sejak rencana, atau (b) halaman lanskap.
+  Ini alasan rekomendasi memakai **keduanya**: rencana per modul oleh AI + pemecahan otomatis sebagai cadangan.
+
+**Masukan pemilik 2026-12-02** (dari screenshot class diagram contoh): jangan berantakan dan saling menimpa; kerapian
+nomor 1; alur jelas dari awal sampai selesai; bila perlu diaudit.
+
+**Audit kerapian otomatis** (`tmp/proto-cetak/uml/scene.ts`, dijalankan pada setiap gambar yang dihasilkan):
+kotak saling menimpa; garis menembus bentuk lain (dihitung dari bentuk sebenarnya: oval, belah ketupat, kotak);
+garis melintasi figur/nama aktor; garis berimpit dengan garis lain; label atau kardinalitas menimpa kotak, label lain,
+mata panah/belah ketupat, atau garis lain; ujung garis lepas dari kotak; patahan ujung terlalu pendek untuk panah.
+Putaran pertama menemukan ±60 masalah pada 15 contoh; setelah perbaikan **0 masalah**.
+
+**Perbaikan yang lahir dari audit (prototipe):**
+- Label dan kardinalitas ditempatkan oleh penempat khusus: banyak kandidat posisi, label boleh dibungkus 2–3 baris,
+  diulang dengan item bermasalah didahulukan.
+- Rute garis class/ERD/komponen/state: titik sambung tersebar di sisi kotak, jalur memutar bila tertutup, garis
+  berimpit dan "tangga" kecil dihindari, rute dipilih yang masih punya ruang untuk labelnya.
+- Class/ERD/state: posisi elemen di grid dioptimalkan (elemen berelasi bertetangga, induk pewarisan di atas anak).
+  Elemen dari bagian lain (diagram dipecah) digambar kotak nama bergaris putus.
+- Flowchart/activity: jalur utama lurus di tengah, cabang ke samping; cabang ke lane lain berbentuk L; garis balik
+  memilih sisi yang tidak menabrak; label Ya/Tidak tepat di samping garisnya.
+- Use case: oval satu kolom sama lebar, garis tanpa mata panah (notasi UML), aktor yang berbagi use case ditaruh di
+  sisi berlawanan, use case dikelompokkan per aktor, aktor digeser agar garis tidak mencoret namanya.
+
+**Hasil akhir** (`tmp/contoh-cetak-diagram/contoh-diagram-baru.docx`, 24 gambar dari 15 contoh, audit 0 masalah):
+teks kotak 10–20 pt, teks garis ≥ 9 pt, kecuali sequence 6 peserta (6–7 pt, dicatat di dokumen). Diagram besar
+dipecah 2–3 bagian. Kode aplikasi belum diubah; folder `tmp/` tidak untuk di-commit.
+
+**Belum sempurna / perlu keputusan pemilik:**
+- Sequence 6 peserta: memecah pesan tidak menolong karena masalahnya lebar. Rekomendasi: AI membatasi 4–5 peserta per
+  sequence dan memecah per skenario sejak rencana (sesuai rekomendasi "keduanya" untuk diagram besar).
+- Class/ERD dengan satu elemen pusat (mis. Pengaduan berelasi ke 9 elemen) tetap padat walau tidak saling menimpa.
+- Nama metode panjang dengan koma di label sequence kadang terpotong kurang rapi ("(data" / ", foto)").
+
+### 36.4 Persetujuan dan langkah berikutnya (2026-12-02)
+
+Pemilik: "oke bisa eksekusi tapi compact dulu" → aturan cetak dikunci (K32), implementasi dimulai setelah sesi dipadatkan.
+
+**Catatan serah terima untuk implementasi (baca sebelum mulai):**
+- Prototipe lengkap ada di `tmp/proto-cetak/` (tidak di-commit, `tmp/` belum ada di `.gitignore`):
+  - `uml/` = salinan `src/lib/uml/*.ts` + `src/lib/types/diagram.ts` (`diagram-types.ts`) dengan import relatif.
+    Perubahan dibanding `src/lib/uml` bisa dilihat dengan `diff` per file. File baru: `uml/scene.ts` (penempat label +
+    audit), `uml/print.ts` (cek ukuran cetak + pemecahan diagram).
+  - `specs.ts` 15 contoh, `gen.ts` pembuat DOCX (`npx tsx tmp/proto-cetak/gen.ts baru|lama`), log `last-run.txt`.
+- Hal di prototipe yang **sengaja diretas** dan harus dibuat rapi saat dipindah ke `src/`:
+  - `theme.ts` `setLaneWidth` (lebar lane global yang diubah sementara) → jadikan parameter layout.
+  - `print.ts` `auditBySvg` (peta global SVG → audit) → kembalikan hasil audit bersama SVG.
+  - Batas jumlah elemen di `pipeline.ts`/`sequence.ts` sudah dibuang di prototipe; validasi di `diagram-guard.ts` dan
+    `structure.ts` (`> 18`, `> 12`, `> 6`) masih ada dan harus disesuaikan dengan pemecahan otomatis (U1 butir 2).
+  - `DiagramNode.ghost` dan tipe node `connector` baru: perlu ditangani juga oleh editor (`components/diagram/*`).
+- Editor (`components/diagram/Node.tsx`, `Edge.tsx`, `DiagramCanvas.tsx`) memakai modul yang sama; setelah dipindah,
+  label kini ditempatkan oleh `routeAll` (render-svg) sehingga editor juga harus memakai `routeAll`, bukan `routeEdge`
+  per garis, agar tampilan editor = DOCX.
+- Tes yang ada (`scripts/uml-quality.test.ts`, `uml-structure.test.ts`, `presentasi-uml-cost.test.ts`) harus tetap
+  lulus atau disesuaikan dengan sengaja; tambahkan tes audit kerapian (0 masalah) untuk 15 contoh.
+- Urutan kerja: **U1** (pesan gagal spesifik, tanpa pemotongan diam-diam, tebak tipe diagram, analisis gambar,
+  operasi `ai_usage`) → **U3** (pindahkan prototipe cetak ke `src/lib/uml`, DOCX Laporan memakai gambar terpecah dan
+  keterangan "bagian n dari m") → **U2** (chat AI Diagram). Commit per tahap di branch terpisah, minta persetujuan
+  pemilik sebelum merge.
+
+### 36.5 U1 dikerjakan (2026-12-02, branch `fix/uml-u1-error-dan-batas`, menunggu persetujuan merge)
+
+**1. Pesan gagal spesifik** (`src/lib/uml/pipeline.ts`)
+- `streamChat` membaca `finish_reason`. Jawaban dibaca lewat `parseModelSpec`: bila JSON tidak utuh, objek yang sudah
+  lengkap diselamatkan lalu dilengkapi oleh panggilan perbaikan (perbaikan diberi tahu bahwa spec terpotong);
+  pengguna mendapat catatan "jawaban AI pertama tidak utuh".
+- `describeUmlFailure` membedakan: jawaban terpotong, tidak terbaca, kosong, waktu habis, layanan penuh (429),
+  akses ditolak (401/403), permintaan ditolak (400/413/422), penyedia bermasalah (5xx), koneksi putus, batas biaya AI
+  (pesan `AiBudgetError` diteruskan apa adanya; dulu terbaca "layanan AI penuh"). Payload membawa `errorCode`.
+- Gagal pemeriksaan kualitas tidak lagi diubah menjadi pertanyaan generik: status 422, `errorCode: "quality"`, dan
+  `problems` berisi daftar masalah dalam bahasa biasa. Bila panggilan perbaikan sendiri gagal, masalah asli tetap
+  ditampilkan bersama sebab perbaikannya gagal.
+- Editor (`uml-builder/page.tsx`) menampilkan daftar masalah di bawah pesan error. Job Laporan menulis 3 masalah
+  pertama di pesan gagalnya.
+- Batas output panggilan perbaikan 2.000 → 6.000 (sama dengan pembuatan). Perbaikan menulis ulang seluruh spec, jadi
+  batas 2.000 membuat diagram besar pasti terpotong. Biaya hanya dari token yang benar-benar keluar.
+
+**2. Tanpa pemotongan diam-diam** (`limits.ts` baru, `diagram-guard.ts`, `sequence.ts`, `structure.ts`, `pipeline.ts`)
+- Semua `slice` jumlah elemen di `normalizeSpec`, `specToDiagram`, dan `sequenceToDiagram` dihapus (termasuk selisih
+  18 vs 16 langkah). Batas tetap sama (18 langkah, 5 lane, 6 aktor, 10 use case, 6 peserta, 12 pesan, 18 elemen,
+  36 relasi, 20 anggota) tetapi kini satu sumber (`UML_LIMITS`) dan pesannya menyebut jumlah sebenarnya, mis.
+  "Langkah diagram alur berjumlah 24, batasnya 18 per diagram ... Ringkas ... atau pecah menjadi beberapa diagram".
+- Prompt AI kini menyebut batas tiap tipe; perbaikan diminta meringkas bila melewati batas. Batas dinaikkan/diganti
+  pemecahan otomatis di tahap U3.
+
+**3. Tebak tipe diagram** (`inferDiagramTypeFromPrompt`)
+- Hanya frasa jelas ("class diagram", "diagram kelas", "state machine", "ERD", "diagram komponen", ...); kata lepas
+  `state`, `component`, `deployment`, `class`, `aktivitas` tidak lagi mengubah tipe. Sebutan singkat "use case",
+  "sequence", "activity" dipakai hanya bila tidak ada frasa jelas.
+- Bila dua tipe disebut, yang pertama muncul yang dipakai ("activity diagram dari use case login" → activity).
+- Blok kode (```...```) dan baris yang tampak seperti kode diabaikan. Server menebak dari teks mentah (dulu dari
+  teks yang barisnya sudah digabung). Job Laporan dan analisis gambar mengunci tipe (`diagramTypeLocked`).
+
+**4. Analisis gambar referensi** (`analyze-uml-image/route.ts`, `src/lib/ai/client.ts`)
+- Model vision: `max_tokens` 900 → 3.000, batas waktu 25 → 40 dtk; sisa waktu pipeline dihitung dari waktu yang
+  sudah terpakai (dulu tetap 65 dtk).
+- `client.ts` tidak lagi mencoba ulang permintaan bergambar dengan model cepat (deepseek tidak menerima gambar,
+  sehingga dulu pasti gagal dan menutupi penyebab asli). Jawaban kosong/terpotong/tidak terbaca diberi pesan sendiri.
+- Klien disamakan dengan server: hanya PNG/JPEG/WebP, maksimal 5 MB (dulu klien menerima semua gambar s.d. 8 MB).
+  Pesan gagal tampil di kotak error (dulu tampil sebagai "pertanyaan klarifikasi").
+
+**5. `ai_usage`**: route `generate-uml` dijalankan lewat `gate.run`, sehingga tercatat dengan operasi `generate-uml`
+(dulu `authenticated-request`).
+
+**Temuan tambahan yang ikut diperbaiki:** schema diagram struktural (class/ERD/state/component/deployment) dulu hanya
+ada di prompt mode "Tanya Dulu". Mode langsung (bawaan, juga dipakai job Laporan) tidak memberi schema sama sekali,
+sehingga AI menebak bentuk JSON dan sering gagal validasi. Sekarang schema struktural masuk di mode langsung.
+
+**Tes:** `scripts/uml-u1.test.ts` baru (8 tes: tebak tipe, kode diabaikan, batas tanpa pemotongan, penyelamatan JSON
+terpotong, kode gagal, pemetaan error provider/anggaran, schema struktural). Tes UML lama lulus (`uml-quality` 12,
+`uml-structure` + `presentasi-uml-cost` 19; tes batas perbaikan disesuaikan ke 6.000). Seluruh tes `npm test` lulus
+(412/412). `tsc --noEmit` bersih; eslint
+pada file yang diubah hanya menyisakan 3 error lama di `page.tsx` (sudah ada di `main`).
+
+**Belum diuji:** alur nyata di browser dengan login dan AI (kunci AI hanya di server). Perlu dicoba setelah deploy:
+satu diagram besar (melewati batas), satu gambar referensi, dan satu class diagram mode langsung.
+
+**Keputusan pemilik 2026-12-02 (setelah U1):** urutan tetap **U3 dulu, lalu U2** ("oke tapi compact dulu").
+U1 belum di-merge/deploy; U3 dikerjakan di branch baru yang dipotong dari `fix/uml-u1-error-dan-batas`
+(U3 memakai `limits.ts` dari U1). Status permintaan awal pemilik: chat AI, input kode/ZIP/dokumen, rencana diagram
+dulu, dan banyak diagram sekaligus = U2 (belum); teks besar dan pemecahan gambar = U3 (belum masuk aplikasi).
+
+### 36.6 U3 dikerjakan (2026-12-04, branch `feat/uml-u3-aturan-cetak` dari branch U1, menunggu persetujuan merge)
+
+**1. Prototipe cetak masuk ke `src/lib/uml`** (digabung 3 arah dengan perubahan U1, tanpa membuang perbaikan U1)
+- Tema cetak (font besar, tata letak padat), penempat label/kardinalitas dan audit kerapian (`scene.ts`), cek ukuran
+  cetak dan pemecahan otomatis (`print.ts`), rute garis yang tidak menembus kotak, use case dua sisi, grid class/ERD.
+- Tipe node baru `connector` (konektor huruf A, B pada diagram terpecah) dan `ghost` (elemen dari bagian lain).
+- `specToDiagram` dipindah ke `spec-diagram.ts` (tanpa klien AI) agar aturan cetak bisa dipakai di browser;
+  `pipeline.ts` tetap mengekspornya.
+
+**2. Retasan prototipe dirapikan**
+- `setLaneWidth` (variabel global) dihapus: lebar lane kini `laneWidthFor(jumlah lane)` (total ±780 px, maks. 420),
+  dipakai sama oleh `specToDiagram` dan `autoLayoutDiagram`. `resolveLaneWidth` mengenali lebar lama 320 dan 420.
+- `auditBySvg` (peta global) dihapus: setiap bagian cetak membawa `{ svg, label, audit }`.
+
+**3. Dipakai di aplikasi**
+- DOCX Laporan: diagram yang teksnya < 10 pt (kotak) / < 9 pt (garis) di A4 dipecah menjadi beberapa gambar; penanda
+  gambar diganti satu per bagian dengan keterangan "(bagian n dari m)". Flowchart/activity dipotong di antara baris
+  (tata letak pengguna dipertahankan); jenis lain disusun ulang dari isinya bila perlu dipecah.
+- Ekspor PNG editor: memakai renderer laporan + aturan cetak (bingkai mencakup lane, garis, dan label; tanpa lebar
+  minimum 800 px; tidak lagi memotong tiap 2.000 px yang bisa membelah kotak). Diagram besar diunduh per bagian.
+- Editor: semua garis dirute sekaligus dengan `routeAll` (label tidak saling menimpa, sama dengan DOCX); konektor
+  digambar oval; elemen ghost bergaris putus.
+- Batas jumlah (`UML_LIMITS`) dinaikkan karena ada pemecahan otomatis: langkah 18 → 26, aktor 6 → 8, use case
+  10 → 16, pesan sequence 12 → 20, elemen 18 → 26, relasi 36 → 52. Peserta sequence (6) dan lane (5) tetap karena
+  masalahnya lebar gambar.
+
+**Tes:** `scripts/uml-print.test.ts` baru (15 contoh realistis: audit kerapian 0 masalah dan teks ≥ 10/9 pt kecuali
+sequence 6 peserta yang diberi catatan; flowchart sepanjang batas baru; diagram hasil edit; penanda DOCX per bagian).
+Tiga tes lama disesuaikan dengan sengaja (aktor boleh di dua sisi, kardinalitas dicek lewat `routeAll`, tinggi kotak
+dibulatkan). `npm test` 431/431 lulus, `tsc --noEmit` bersih, eslint hanya 3 error lama di `page.tsx`.
+
+**Belum dikerjakan / belum diuji:**
+- Belum dicoba di browser (perlu login): tampilan editor, unduh PNG, dan ekspor DOCX Laporan dengan diagram besar.
+- "Pratinjau cetak A4" di kanvas belum dibuat; gambar diagram di Presentasi masih satu gambar utuh (slide, bukan A4).
+- Rencana per modul oleh AI (sequence 4–5 peserta) ikut U2.
+
+### 36.7 U2 dikerjakan (2026-12-04, branch `feat/uml-u2-chat-ai` dari branch U3, menunggu persetujuan merge)
+
+Izin pemilik 2026-12-04: `engine.ts` boleh diubah **minimal** (tambah jenis run `diagram` dan pemuatan driver-nya).
+Bagian lain mesin tidak diubah.
+
+**Server**
+- `src/lib/server/diagram/state.ts`: proyek Diagram di `projects.metadata` (kind `diagram`, tanpa tabel baru): daftar
+  diagram (maks. 24, tiap diagram menyimpan 5 versi lama), rencana (maks. 12 butir), bahan (maks. 12), chat (60 pesan).
+- `repository.ts`: semua tulis memakai kunci baris; tulisan AI hanya diterima bila klaim run masih sah. Simpan edit manual
+  menerima draf yang belum lolos pemeriksaan (pemeriksaan tetap saat ekspor/persetujuan). Versi dibuat saat sumber
+  berganti (AI ↔ manual) dan saat AI merevisi; versi bisa dipulihkan (versi sekarang ikut masuk riwayat).
+- `assistant.ts` (driver `diagram`): tool `askUser`, `proposePlan` (kartu rencana), `readDiagram` (spec ringkas dari
+  isi terakhir, termasuk edit manual), `writeDiagram` (satu diagram; divalidasi `buildDiagramFromSpec`, kesalahan
+  dikembalikan ke AI; hasil memberi tahu bila saat dicetak dipecah), dan tool bahan Laporan (daftar/baca/lihat gambar).
+  Sequence di chat dibatasi 5 peserta (K32). Satu diagram gagal dilewati, sisanya tetap dibuat; maks. ±6 per giliran.
+- Rute `/api/diagram` (daftar/buat), `/api/diagram/[id]` (baca/ganti nama/hapus), `chat`, `run`, `materials`,
+  `diagrams` (simpan/hapus), `restore`. Batas laju `diagram:*`.
+
+**Tampilan** (`/uml-builder`)
+- Modal "AI UML Assistant", mode Langsung/Tanya Dulu, pembaca gambar lama, dan overlay progres lama dibuang. Tombol AI
+  membuka panel chat di kanan (`DiagramChatPanel`): riwayat chat, pilihan jawaban, kartu rencana dengan status per
+  diagram, progres run, lampiran (kode, ZIP, DOCX/PDF, gambar, teks panjang → .txt), daftar bahan.
+- Baris tab di atas kanvas: pilih/buat/ganti nama/hapus proyek, tab per diagram, riwayat versi. Jenis diagram baru dibuat
+  lewat pilihan "Jenis Diagram". Diagram baru dari AI langsung dibuka; diagram yang sedang dibuka dimuat ulang bila AI
+  merevisinya (kecuali ada edit manual yang belum tersimpan).
+- "Simpan Proyek" diganti simpan otomatis ke server (1,5 dtk setelah edit). Diagram lama di localStorage dipindah
+  sekali ke proyek "Proyek Diagram" (atau "Diagram lama dari perangkat ini" bila sudah ada proyek).
+- Diagram dari Laporan (prefill) tetap tampil dan tidak disimpan otomatis; kaitan "Setujui ke Laporan" tetap ada saat
+  pengguna membuka tab lain (diagram di tab itu yang dikirim).
+
+**Berbeda dari usulan 36.2 (keputusan pelaksanaan, perlu diketahui pemilik):**
+- Panel chat di kanan sebagai laci (kanvas tetap lebar), bukan kolom kiri.
+- Rencana diubah lewat chat (belum ada kotak centang); "Coba lagi" diketik di chat, belum berupa tombol.
+- **Belum dikerjakan:** `<<include>>`/`<<extend>>`, batas sistem (use case), dan fork/join (activity) yang dibuat AI.
+  Format spec saat ini belum mendukungnya; perlu perubahan pipeline + tata letak + aturan cetak tersendiri.
+
+**Uji:** `scripts/diagram-chat.test.ts` (6 tes: semua contoh lolos `buildDiagramFromSpec`, spec rusak ditolak dengan
+daftar masalah, spec dari diagram tersimpan bisa dibangun ulang, batas rencana/versi, teks panjang). Belum dicoba di
+browser (perlu login) dan belum ada panggilan AI sungguhan.
 ## 37. Chat: teks panjang menjadi lampiran .txt (permintaan pemilik 2026-12-04, DIKERJAKAN, branch `fix/chat-teks-panjang`)
 
 Masalah: chat Laporan menolak pesan panjang ("Pesan terlalu panjang", batas server 8.000 karakter); Presentasi memotong

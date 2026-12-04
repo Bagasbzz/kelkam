@@ -1,5 +1,7 @@
 import type { DiagramEdge, DiagramNode } from "../types/diagram";
 import { measureText, wrapToWidth } from "./text-fit";
+import { UML_LIMITS, overLimitMessage } from "./limits";
+import { PRINT_PAGE_H, PRINT_PAGE_W } from "./theme";
 
 export const STRUCTURAL_TYPES = ["class", "state", "erd", "component", "deployment"] as const;
 export type StructuralDiagramType = typeof STRUCTURAL_TYPES[number];
@@ -14,6 +16,7 @@ export interface StructureSpec {
     attributes?: string[];
     operations?: string[];
     stereotype?: string;
+    ghost?: boolean;
     parent?: string;
   }[];
   relations?: {
@@ -65,7 +68,8 @@ export function structuralSpecErrors(spec: StructureSpec, type: StructuralDiagra
     if (record(relation)) relations.push(relation);
     else errors.push("Relasi harus berupa objek.");
   }
-  if (elements.length > 18 || relations.length > 36) errors.push("Diagram maksimal 18 elemen dan 36 relasi.");
+  if (elements.length > UML_LIMITS.elements) errors.push(overLimitMessage("Elemen", elements.length, UML_LIMITS.elements));
+  if (relations.length > UML_LIMITS.relations) errors.push(overLimitMessage("Relasi", relations.length, UML_LIMITS.relations));
   const byId = new Map<unknown, Record<string, unknown>>();
   const kindOf = (element: Record<string, unknown>) => element.kind === undefined ? ELEMENT_KINDS[type][0] : element.kind;
   for (const element of elements) {
@@ -77,7 +81,7 @@ export function structuralSpecErrors(spec: StructureSpec, type: StructuralDiagra
     for (const field of ["attributes", "operations"] as const) {
       const values = element[field];
       if (values !== undefined && (!Array.isArray(values) || !values.every(nonempty))) errors.push(`${field} elemen ${String(id)} harus berupa array teks tidak kosong.`);
-      if (Array.isArray(values) && values.length > 20) errors.push(`${field} elemen ${String(id)} maksimal 20 anggota.`);
+      if (Array.isArray(values) && values.length > UML_LIMITS.members) errors.push(`${field === "attributes" ? "Atribut" : "Operasi"} elemen ${String(id)} berjumlah ${values.length}, batasnya ${UML_LIMITS.members}. Tampilkan anggota yang penting saja.`);
       if (Array.isArray(values) && values.length && ["initial", "final", "interface"].includes(String(kindOf(element)))) errors.push(`Elemen ${String(id)} tidak mendukung ${field}.`);
       if (field === "operations" && kindOf(element) === "entity" && Array.isArray(values) && values.length) errors.push(`Entitas ${String(id)} tidak mendukung operasi.`);
     }
@@ -134,7 +138,7 @@ export function structuralSpecErrors(spec: StructureSpec, type: StructuralDiagra
 
 const PAD = 12;
 const CUBE = 14;
-const GAP = 48;
+const GAP = 56;
 const CHILD_PAD = 24;
 
 export interface StructuralTextSection {
@@ -152,13 +156,14 @@ export function structuralTextSections(node: DiagramNode, width = node.width): S
   const sections: StructuralTextSection[] = [];
   const add = (kind: StructuralTextSection["kind"], values: string[], fontSize: number, bold = false, minHeight = 0) => {
     const lines = values.flatMap((value) => value.split(/\r?\n/).flatMap((line) => wrapToWidth(line, available, fontSize, true, bold) ?? []));
-    sections.push({ kind, lines, fontSize, bold, height: Math.max(minHeight, lines.length * fontSize * 1.2 + (kind === "stereotype" ? 8 : PAD * 2)) });
+    sections.push({ kind, lines, fontSize, bold, height: Math.max(minHeight, lines.length * fontSize * 1.2 + (kind === "stereotype" ? 8 : kind === "title" ? 16 : 14)) });
   };
-  if (node.stereotype) add("stereotype", [`\u00ab${node.stereotype}\u00bb`], 16);
-  else if (node.type === "device" || node.type === "execution") add("stereotype", [node.type === "device" ? "\u00abdevice\u00bb" : "\u00abexecutionEnvironment\u00bb"], 16);
-  add("title", [node.text], ["initial", "final", "interface"].includes(node.type) ? 17 : 20, true);
-  if (node.type === "class" || node.type === "entity" || node.attributes?.length) add("attributes", node.attributes ?? [], 16, false, 28);
-  if (node.type === "class" || node.operations?.length) add("operations", node.operations ?? [], 16, false, 28);
+  if (node.stereotype) add("stereotype", [`\u00ab${node.stereotype}\u00bb`], 21);
+  else if (node.type === "device" || node.type === "execution") add("stereotype", [node.type === "device" ? "\u00abdevice\u00bb" : "\u00abexecutionEnvironment\u00bb"], 21);
+  add("title", [node.text], ["initial", "final", "interface"].includes(node.type) ? 21 : 23, true);
+  if (node.ghost) return sections;
+  if (node.type === "class" || node.type === "entity" || node.attributes?.length) add("attributes", node.attributes ?? [], 21, false, 30);
+  if (node.type === "class" || node.operations?.length) add("operations", node.operations ?? [], 21, false, 30);
   return sections;
 }
 
@@ -167,8 +172,8 @@ function nodeSize(node: DiagramNode): { width: number; height: number } {
   const inset = node.type === "device" || node.type === "execution" ? CUBE : node.type === "component" ? 28 : node.type === "artifact" ? 14 : 0;
   const labels = [node.text, node.stereotype ?? "", ...(node.attributes ?? []), ...(node.operations ?? [])];
   if (!node.stereotype && (node.type === "device" || node.type === "execution")) labels.push(node.type === "device" ? "\u00abdevice\u00bb" : "\u00abexecutionEnvironment\u00bb");
-  const desired = Math.max(...labels.flatMap((label, i) => label.split(/\r?\n/).map((line) => measureText(line, i === 0 ? 20 : 16, i === 0))));
-  const width = Math.ceil(Math.max(compact ? 72 : 160, Math.min(compact ? 220 : 300, desired + PAD * 2 + inset)));
+  const desired = Math.max(...labels.flatMap((label, i) => label.split(/\r?\n/).map((line) => measureText(line, i === 0 ? 23 : 21, i === 0))));
+  const width = Math.ceil(Math.max(compact ? 72 : 160, Math.min(compact ? 240 : 400, desired + PAD * 2 + inset)));
   const content = structuralTextSections(node, width).reduce((sum, section) => sum + section.height, 0);
   return { width, height: Math.ceil(content + (compact ? 32 : node.type === "device" || node.type === "execution" ? CUBE : 0)) };
 }
@@ -180,7 +185,7 @@ export function structureToDiagram(spec: StructureSpec, type: StructuralDiagramT
     id: element.id, type: element.kind ?? ELEMENT_KINDS[type][0], text: element.name, lines: [element.name],
     attributes: element.attributes ? [...element.attributes] : undefined,
     operations: element.operations ? [...element.operations] : undefined,
-    stereotype: element.stereotype, parentId: element.parent,
+    stereotype: element.stereotype, parentId: element.parent, ghost: element.ghost,
     x: 0, y: 0, width: 0, height: 0,
   }));
   const edges: DiagramEdge[] = (spec.relations ?? []).map((relation, index) => ({
@@ -193,7 +198,11 @@ export function structureToDiagram(spec: StructureSpec, type: StructuralDiagramT
 
 /** Relation-aware grid; cycles (including state self-transitions) never block layout. */
 export function layoutStructure(nodes: DiagramNode[], edges: DiagramEdge[], type: StructuralDiagramType): DiagramNode[] {
-  const gap = type === "erd" ? GAP * 2 : GAP;
+  // State: label transisi adalah inti diagram → jarak antarelemen cukup untuk label (dibungkus ±130 px).
+  const stateLabel = type === "state" ? Math.max(0, ...edges.map((e) => (e.label ? Math.min(130, measureText(e.label, 22)) + 40 : 0))) : 0;
+  const gap = type === "erd" ? GAP + 24 : type === "class" ? GAP + 16 : type === "state" ? Math.max(GAP + 16, stateLabel) : GAP;
+  // Jarak antarbaris: label di garis vertikal ditaruh di samping garis, jadi cukup setinggi label 2 baris.
+  const rowGap = type === "state" ? Math.min(gap, 96) : gap;
   const result = nodes.map((node) => ({ ...node, ...nodeSize(node), offsetX: 0, offsetY: 0 }));
   const byId = new Map(result.map((node) => [node.id, node]));
   if (byId.size !== result.length) throw new Error("Layout memerlukan ID elemen unik.");
@@ -225,26 +234,118 @@ export function layoutStructure(nodes: DiagramNode[], edges: DiagramEdge[], type
       sorted.push(node);
       for (const id of adjacent.get(node.id) ?? []) visit(byId.get(id)!);
     };
-    queue.forEach(visit);
+    // Prototipe cetak: selain state, urutan BFS (induk lalu semua anaknya) supaya saudara pewarisan berdampingan.
+    const visitBreadth = (root: DiagramNode) => {
+      if (seen.has(root.id)) return;
+      const queue = [root];
+      seen.add(root.id);
+      while (queue.length) {
+        const node = queue.shift()!;
+        sorted.push(node);
+        for (const id of adjacent.get(node.id) ?? []) if (!seen.has(id)) { seen.add(id); queue.push(byId.get(id)!); }
+      }
+    };
+    queue.forEach(type === "state" ? visit : visitBreadth);
     return type === "state" ? [...sorted.filter((node) => node.type !== "final"), ...sorted.filter((node) => node.type === "final")] : sorted;
+  };
+  /**
+   * Prototipe cetak: jumlah kolom dipilih agar bentuk grid paling cocok dengan area gambar A4
+   * (skala cetak terbesar), bukan sekadar akar jumlah elemen.
+   */
+  const bestColumns = (sorted: DiagramNode[]) => {
+    let best = 1, bestScale = 0;
+    for (let columns = 1; columns <= sorted.length; columns += 1) {
+      const widths = Array.from({ length: columns }, (_, column) => Math.max(0, ...sorted.filter((_, i) => i % columns === column).map((node) => node.width)));
+      let height = 0;
+      for (let start = 0; start < sorted.length; start += columns) height += Math.max(...sorted.slice(start, start + columns).map((node) => node.height)) + gap;
+      const width = widths.reduce((sum, w) => sum + w, 0) + (columns - 1) * gap + 64;
+      const scale = Math.min(PRINT_PAGE_W / width, PRINT_PAGE_H / (height - gap + 64));
+      if (scale > bestScale + 0.005) { best = columns; bestScale = scale; }
+    }
+    return best;
+  };
+  /**
+   * Prototipe cetak: posisi elemen di grid dioptimalkan (tukar posisi berulang) supaya elemen yang
+   * berelasi bertetangga, induk pewarisan di atas anaknya, dan relasi tidak perlu melompati elemen lain.
+   * Sel kosong diperbolehkan agar elemen pusat (banyak relasi) bisa di tengah.
+   */
+  const arrange = (sorted: DiagramNode[], columns: number): (DiagramNode | null)[] => {
+    const rows = Math.ceil(sorted.length / columns) + (sorted.length > 3 && sorted.length % columns === 0 ? 0 : 0);
+    const slots: (DiagramNode | null)[] = Array.from({ length: rows * columns }, (_, i) => sorted[i] ?? null);
+    if (sorted.length < 3) return slots;
+    const ids = new Set(sorted.map((n) => n.id));
+    // Turunan (deployment) dipetakan ke elemen tingkat ini.
+    const top = (id: string): string | null => {
+      let cur: string | undefined = id;
+      const seen = new Set<string>();
+      while (cur && !ids.has(cur) && !seen.has(cur)) { seen.add(cur); cur = byId.get(cur)?.parentId; }
+      return cur && ids.has(cur) ? cur : null;
+    };
+    const rels = edges.map((e) => ({ a: top(e.fromId), b: top(e.toId), e })).filter((r) => r.a && r.b && r.a !== r.b) as { a: string; b: string; e: DiagramEdge }[];
+    const cost = () => {
+      const pos = new Map<string, [number, number]>();
+      slots.forEach((n, i) => { if (n) pos.set(n.id, [Math.floor(i / columns), i % columns]); });
+      let c = 0;
+      for (const { a, b, e } of rels) {
+        const [ra, ca] = pos.get(a)!, [rb, cb] = pos.get(b)!;
+        const dr = Math.abs(ra - rb), dc = Math.abs(ca - cb);
+        c += dr + dc;
+        if (dr && dc) c += 0.6; // diagonal → garis berbelok
+        // Melompati sel terisi di baris/kolom yang sama → garis harus memutar.
+        if (dr === 0 && dc > 1) for (let k = Math.min(ca, cb) + 1; k < Math.max(ca, cb); k += 1) if (slots[ra * columns + k]) c += 3;
+        if (dc === 0 && dr > 1) for (let k = Math.min(ra, rb) + 1; k < Math.max(ra, rb); k += 1) if (slots[k * columns + ca]) c += 3;
+        // Pewarisan: induk (tujuan) di atas anak.
+        if (e.relation === "inheritance" || e.relation === "realization") {
+          const [rc, rp] = [pos.get(top(e.fromId)!)![0], pos.get(top(e.toId)!)![0]];
+          if (rp > rc) c += 4; else if (rp === rc) c += 1;
+        }
+        // State: transisi mengalir ke kanan/bawah.
+        if (type === "state") {
+          const [rf, cf] = pos.get(a)!, [rt, ct] = pos.get(b)!;
+          if (rt < rf || (rt === rf && ct < cf)) c += 0.5;
+        }
+      }
+      return c;
+    };
+    let current = cost();
+    for (let pass = 0; pass < 40; pass += 1) {
+      let improved = false;
+      for (let i = 0; i < slots.length; i += 1) for (let j = i + 1; j < slots.length; j += 1) {
+        if (!slots[i] && !slots[j]) continue;
+        [slots[i], slots[j]] = [slots[j], slots[i]];
+        const next = cost();
+        if (next < current - 1e-9) { current = next; improved = true; }
+        else [slots[i], slots[j]] = [slots[j], slots[i]];
+      }
+      if (!improved) break;
+    }
+    return slots;
   };
   const grid = (siblings: DiagramNode[], x: number, y: number) => {
     const sorted = ordered(siblings);
-    const columns = Math.max(1, Math.ceil(Math.sqrt(sorted.length)));
-    const widths = Array.from({ length: columns }, (_, column) => Math.max(0, ...sorted.filter((_, i) => i % columns === column).map((node) => node.width)));
+    // Minimal 2 kolom untuk ≥4 elemen: satu kolom membuat semua relasi menumpuk di satu jalur.
+    const columns = sorted.length > 1 ? Math.max(sorted.length >= 4 ? 2 : 1, bestColumns(sorted)) : 1;
+    const slots = arrange(sorted, columns);
+    const rows = Math.ceil(slots.length / columns);
+    const widths = Array.from({ length: columns }, (_, column) => Math.max(0, ...slots.filter((n, i) => n && i % columns === column).map((node) => node!.width)));
     let cursorY = y;
-    for (let start = 0; start < sorted.length; start += columns) {
-      const row = sorted.slice(start, start + columns);
-      const height = Math.max(...row.map((node) => node.height));
+    for (let r = 0; r < rows; r += 1) {
+      const row = slots.slice(r * columns, r * columns + columns);
+      const height = Math.max(0, ...row.filter(Boolean).map((node) => node!.height));
       let cursorX = x;
       row.forEach((node, column) => {
-        node.x = cursorX + (widths[column] - node.width) / 2;
-        node.y = cursorY + (height - node.height) / 2;
-        cursorX += widths[column] + gap;
+        if (node) {
+          node.x = cursorX + (widths[column] - node.width) / 2;
+          // Titik awal/akhir/interface: pusat lingkaran sejajar tengah baris → garis ke tetangga lurus.
+          node.y = ["initial", "final", "interface"].includes(node.type) ? cursorY + height / 2 - (node.type === "interface" ? 10 : 12) : cursorY + (height - node.height) / 2;
+        }
+        cursorX += widths[column] + (widths[column] ? gap : 0);
       });
-      cursorY += height + gap;
+      if (height) cursorY += height + rowGap;
     }
-    return { width: widths.reduce((sum, width) => sum + width, 0) + Math.max(0, columns - 1) * gap, height: Math.max(0, cursorY - y - gap) };
+    const usedColumns = widths.filter(Boolean).length;
+    void rows;
+    return { width: widths.reduce((sum, width) => sum + width, 0) + Math.max(0, usedColumns - 1) * gap, height: Math.max(0, cursorY - y - gap) };
   };
   const visiting = new Set<string>(), measured = new Set<string>();
   const sizeContainer = (node: DiagramNode) => {

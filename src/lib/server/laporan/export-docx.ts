@@ -5,15 +5,30 @@
  * mengirim tautan unduhan langsung di chat saat job selesai / setelah revisi.
  */
 import { Packer } from "docx";
-import { figurePlaceholders, normalizeFigureKey, reconcileFigurePlaceholders, type FigureAsset, type FigureOutlineSection } from "@/lib/report/figure-placeholders";
+import { expandSplitFigures, figurePlaceholders, normalizeFigureKey, reconcileFigurePlaceholders, type FigureAsset, type FigureOutlineSection } from "@/lib/report/figure-placeholders";
 import { prisma } from "@/lib/db/prisma";
 import { listImageJobs } from "@/lib/server/image-jobs";
 import { readUpload, saveUpload } from "@/lib/storage/upload";
 import { buildDocxDocument, docxFileName, DOCX_PRESETS, parseFormatRules, presetForDocumentType } from "@/utils/markdown-docx-exporter";
 import { svgToPngServer } from "./svg-raster";
 import { normalizeReportIntent, type ReportIntent } from "@/lib/report/report-intent";
+import { isDiagramType, type DiagramEdge, type DiagramNode } from "@/lib/types/diagram";
+import { renderDiagramForPrint } from "@/lib/uml/print";
+import { resolveLaneWidth } from "@/lib/uml/theme";
 
 const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/** SVG siap cetak per diagram: dipecah bila teks terlalu kecil di A4; tanpa data diagram → SVG tersimpan. */
+export function printSvgsFor(diagram: SessionDocxInput["diagrams"][number]): string[] {
+  const data = diagram.diagramData;
+  const type = diagram.type;
+  if (!data || !Array.isArray(data.nodes) || !data.nodes.length || !type || !isDiagramType(type)) return diagram.svg ? [diagram.svg] : [];
+  const nodes = data.nodes as DiagramNode[];
+  const lanes = data.meta?.lanes?.length ? data.meta.lanes : [];
+  const laneWidth = lanes.length ? resolveLaneWidth(nodes, lanes, data.meta?.laneWidth) : undefined;
+  return renderDiagramForPrint({ nodes, edges: (data.edges ?? []) as DiagramEdge[], lanes, laneWidth }, type).parts.map((part) => part.svg);
+}
+
 
 export interface SessionDocxInput {
   sessionId: string;
@@ -27,7 +42,12 @@ export interface SessionDocxInput {
     studentName?: string; studentId?: string; lecturer?: string; program?: string; faculty?: string;
     intent?: ReportIntent;
   };
-  diagrams: { title: string; status?: "planned" | "approved" | "failed"; svg?: string; caption?: string; purpose?: string; sectionId?: string }[];
+  diagrams: {
+    title: string; status?: "planned" | "approved" | "failed"; svg?: string; caption?: string; purpose?: string; sectionId?: string;
+    /** Jenis dan data diagram: dipakai aturan cetak untuk memecah diagram besar menjadi beberapa gambar. */
+    type?: string;
+    diagramData?: { nodes?: unknown[]; edges?: unknown[]; meta?: { lanes?: string[]; laneWidth?: number } };
+  }[];
   /** Gambar dari bahan user (PNG tersimpan sebagai FileUpload milik owner). */
   figures?: { title: string; fileId?: string; caption?: string; sectionId?: string }[];
 }
@@ -74,12 +94,21 @@ export async function exportSessionDocx(input: SessionDocxInput): Promise<Sessio
     if (bytes) { images[key] = new Uint8Array(bytes); uploaded.add(key); }
   }
   // Rasterisasi berurutan: WASM single-thread, hindari lonjakan memori.
+  // Aturan cetak (U3): diagram yang terlalu kecil saat dicetak dipecah menjadi beberapa gambar "(bagian n dari m)".
   const rasterized = new Set<string>();
+  const splitTitles = new Map<string, string[]>();
   for (const diagram of diagrams) {
     const key = normalizeFigureKey(diagram.title);
     if (!diagram.svg || !key || diagram.status !== "approved" || rasterized.has(key)) continue;
     try {
-      images[key] = await svgToPngServer(diagram.svg);
+      const parts = printSvgsFor(diagram);
+      if (parts.length > 1) {
+        const titles = parts.map((_, i) => `${diagram.title} (bagian ${i + 1} dari ${parts.length})`);
+        for (let i = 0; i < parts.length; i += 1) images[normalizeFigureKey(titles[i])] = await svgToPngServer(parts[i]);
+        splitTitles.set(key, titles);
+      } else {
+        images[key] = await svgToPngServer(parts[0] ?? diagram.svg);
+      }
       rasterized.add(key);
     } catch (error) {
       console.warn("[laporan] rasterisasi diagram gagal:", diagram.title, error instanceof Error ? error.message : error);
@@ -90,14 +119,15 @@ export async function exportSessionDocx(input: SessionDocxInput): Promise<Sessio
     ...diagrams.map((diagram) => ({ ...diagram, caption: diagram.caption || diagram.purpose })),
     ...figures,
     ...imageJobs.filter((job) => job.title).map((job) => ({ title: job.title })),
-  ].map((asset) => ({ ...asset, available: Boolean(images[normalizeFigureKey(asset.title)]) }));
-  const figureTitles = assets.map((asset) => asset.title);
+  ].map((asset) => ({ ...asset, available: Boolean(images[normalizeFigureKey(asset.title)]) || splitTitles.has(normalizeFigureKey(asset.title)) }));
+  const figureTitles = [...assets.map((asset) => asset.title), ...[...splitTitles.values()].flat()];
   const lines = input.draft.replace(/\r/g, "").split("\n");
   if (omitAssets) {
     for (const figure of figurePlaceholders(input.draft)) lines[figure.line] = figure.trailing;
   }
   const sourceDraft = omitAssets ? lines.join("\n") : input.draft;
-  const { markdown: draft, insertedTitles } = reconcileFigurePlaceholders(sourceDraft, assets, input.outline);
+  const { markdown: reconciled, insertedTitles } = reconcileFigurePlaceholders(sourceDraft, assets, input.outline);
+  const draft = expandSplitFigures(reconciled, assets.map((asset) => asset.title), splitTitles);
   const pending = new Map(imageJobs.filter((job) => (job.status === "queued" || job.status === "running") && job.title && !images[normalizeFigureKey(job.title)])
     .map((job) => [normalizeFigureKey(job.title), job.title]));
   const missing = new Map(figurePlaceholders(draft, figureTitles)
@@ -106,7 +136,7 @@ export async function exportSessionDocx(input: SessionDocxInput): Promise<Sessio
   // Also report failed/unreadable planned assets even when their marker was lost.
   for (const asset of assets) {
     const key = normalizeFigureKey(asset.title);
-    if (key && !images[key] && !pending.has(key)) missing.set(key, asset.title);
+    if (key && !images[key] && !splitTitles.has(key) && !pending.has(key)) missing.set(key, asset.title);
   }
   const missingImageTitles = [...missing.values()];
   const pendingFigureTitles = [...pending.values()];
