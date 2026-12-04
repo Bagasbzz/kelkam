@@ -8,7 +8,7 @@ import AgentRunProgress from "@/components/ui/AgentRunProgress";
 import Button from "@/components/ui/Button";
 import SimpleMarkdown from "@/components/ui/SimpleMarkdown";
 import type { AgentEvent, AgentRunPublic } from "@/lib/client/agent-run";
-import { attachmentError, MAX_CHAT_ATTACHMENTS } from "@/lib/client/report-attachments";
+import { attachmentError, LONG_TEXT_CHARS, MAX_CHAT_ATTACHMENTS, splitLongMessage, textAttachment } from "@/lib/client/report-attachments";
 import { getErrorMessage } from "@/lib/errors";
 import { imageHref } from "@/lib/presentation/assets";
 import { figureCaption, figureDisplayCaption, type DocumentFigure } from "@/lib/presentation/document-figures";
@@ -112,9 +112,12 @@ export default function PresentationChat({ root, figures = [], messages, sourceT
   }
 
   async function send(text: string) {
-    const typed = text.trim();
-    if ((!typed && !pending.length) || busy || blocked) return;
-    const files = pending;
+    const raw = text.trim();
+    if ((!raw && !pending.length) || busy || blocked) return;
+    // Teks sangat panjang dikirim sebagai lampiran .txt (seperti ChatGPT/Claude), bukan dipotong.
+    const long = splitLongMessage(raw, pending.filter((f) => f.name.startsWith("Teks tempel")).length + 1);
+    const typed = long.message;
+    const files = long.file ? [...pending, long.file] : pending;
     const message = typed || `Saya melampirkan bahan: ${files.map((file) => file.name).join(", ")}. Pelajari isinya, lalu bantu saya menyusun presentasinya.`;
     if (files.length) {
       setUploading(true);
@@ -164,7 +167,7 @@ export default function PresentationChat({ root, figures = [], messages, sourceT
             <input type="file" className="hidden" accept={ACCEPT} multiple disabled={busy} onChange={(e) => { stage(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
           </label>
         </div>
-        <form onSubmit={(e) => { e.preventDefault(); void send(input); }} className="rounded-2xl border border-slate-300 bg-white p-2 shadow-sm focus-within:border-slate-500">
+        <form onSubmit={(e) => { e.preventDefault(); void send(input); }} onPaste={(e) => { const pasted = e.clipboardData.getData("text/plain"); if (pasted.length > LONG_TEXT_CHARS) { e.preventDefault(); stage([textAttachment(pasted, pending.filter((f) => f.name.startsWith("Teks tempel")).length + 1)]); } }} className="rounded-2xl border border-slate-300 bg-white p-2 shadow-sm focus-within:border-slate-500">
           {pending.length > 0 && <div className="mb-2 flex flex-wrap gap-2 border-b border-slate-100 pb-2" aria-label="Lampiran belum dikirim">
             {pending.map((file, index) => <span key={`${file.name}-${index}`} className="inline-flex max-w-[220px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700">
               <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" /><span className="truncate" title={file.name}>{file.name}</span>
@@ -179,7 +182,6 @@ export default function PresentationChat({ root, figures = [], messages, sourceT
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(input); } }}
               onInput={(e) => { const el = e.currentTarget; el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 160)}px`; }}
               rows={1}
-              maxLength={4000}
               disabled={busy || blocked}
               placeholder="Tulis pesan… (Enter kirim, Shift+Enter baris baru)"
               aria-label="Pesan untuk AI presentasi"

@@ -1,6 +1,24 @@
 import { MAX_FILE_BYTES } from "../file-limits";
 
 export const MAX_CHAT_ATTACHMENTS = 10;
+/**
+ * Teks panjang (tempel atau ketik) tidak ditolak: seperti ChatGPT/Claude, teks dijadikan lampiran .txt
+ * dan dibaca AI sebagai bahan. Pesan chat sendiri tetap pendek sehingga batas server tidak tercapai.
+ */
+export const LONG_TEXT_CHARS = 4000;
+export const LONG_TEXT_NOTE = "Isi pesan saya yang panjang ada di lampiran teks. Tolong baca seluruhnya dan ikuti isinya.";
+
+export function textAttachment(text: string, index = 1): File {
+  const name = `Teks tempel ${index} (${text.length.toLocaleString("id-ID")} karakter).txt`;
+  return new File([text], name, { type: "text/plain" });
+}
+
+/** Pisahkan pesan yang terlalu panjang: lampiran .txt + pesan pendek pengganti. */
+export function splitLongMessage(message: string, index = 1): { message: string; file: File | null } {
+  if (message.length <= LONG_TEXT_CHARS) return { message, file: null };
+  return { message: LONG_TEXT_NOTE, file: textAttachment(message, index) };
+}
+
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 export function clipboardFiles(clipboard: Pick<DataTransfer, "items">): File[] {
