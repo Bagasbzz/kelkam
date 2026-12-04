@@ -1881,3 +1881,17 @@ dibulatkan). `npm test` 431/431 lulus, `tsc --noEmit` bersih, eslint hanya 3 err
 - Belum dicoba di browser (perlu login): tampilan editor, unduh PNG, dan ekspor DOCX Laporan dengan diagram besar.
 - "Pratinjau cetak A4" di kanvas belum dibuat; gambar diagram di Presentasi masih satu gambar utuh (slide, bukan A4).
 - Rencana per modul oleh AI (sequence 4–5 peserta) ikut U2.
+## 37. Chat: teks panjang menjadi lampiran .txt (permintaan pemilik 2026-12-04, DIKERJAKAN, branch `fix/chat-teks-panjang`)
+
+Masalah: chat Laporan menolak pesan panjang ("Pesan terlalu panjang", batas server 8.000 karakter); Presentasi memotong
+diam-diam di 4.000; Tugas dibatasi 6.000. Pemilik meminta perilaku seperti ChatGPT/Claude: tanpa batas kirim.
+
+Keputusan K37: teks lebih dari 4.000 karakter tidak ditolak. Saat ditempel, teks langsung menjadi lampiran
+"Teks tempel n (x karakter).txt"; saat diketik lalu dikirim, isi pesan dipindah ke lampiran .txt dan pesan chat
+diganti kalimat pendek yang meminta AI membaca lampiran. Lampiran dibaca AI lewat jalur bahan yang sudah ada
+(`/api/context/extract` + bahan sesi, atau unggah file Tugas). Batas server tidak diubah.
+
+Berkas: `src/lib/client/report-attachments.ts` (`LONG_TEXT_CHARS`, `textAttachment`, `splitLongMessage`),
+`src/app/dashboard/page.tsx` (Laporan), `src/components/presentation/PresentationChat.tsx` (batas `maxLength`
+dibuang), `src/components/tugas/AdminAssistantChat.tsx` (batas `maxLength` dibuang). Batas ukuran file lampiran
+tetap berlaku. Belum diuji di browser (perlu login).
