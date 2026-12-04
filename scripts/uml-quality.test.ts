@@ -12,7 +12,8 @@ import type { DiagramEdge, DiagramNode } from "../src/lib/types/diagram.ts";
 import { diagramToSequenceSpec, messageKind, sequenceToDiagram, sequenceSpecErrors, type SequenceSpec } from "../src/lib/uml/sequence.ts";
 import { sequenceShapes } from "../src/lib/uml/sequence-shapes.ts";
 import { routeEdge } from "../src/lib/uml/edge-route.ts";
-import { diagramToSvg } from "../src/lib/uml/render-svg.ts";
+import { diagramToSvg, routeAll } from "../src/lib/uml/render-svg.ts";
+import { cardBox } from "../src/lib/uml/scene.ts";
 import { parseCompactSpec, specToDiagram } from "../src/lib/uml/pipeline.ts";
 
 const goldenSpecs: Array<{
@@ -175,7 +176,8 @@ test("use-case auto layout separates actors sharing the same use case", () => {
     false,
     validation.warnings.join(" | "),
   );
-  assert.equal(new Set(laidOut.filter((node) => node.type === "actor").map((node) => node.y)).size, 3);
+  // Aturan cetak (U3): aktor yang berbagi use case boleh di sisi berlawanan; yang penting tidak bertumpuk.
+  assert.equal(new Set(laidOut.filter((node) => node.type === "actor").map((node) => `${node.x},${node.y}`)).size, 3);
 });
 
 test("render validation catches invalid endpoints and duplicate edges", () => {
@@ -324,8 +326,9 @@ test("all structural types survive pipeline parsing, validation, rendering and p
       assert.ok(loop.label!.x - loop.label!.width / 2 > state.x + state.width);
     }
     if (fixture.type === "erd") {
-      const cardinalities = routeEdge(data.edges[0], data.nodes[0], data.nodes[1], data.nodes).cardinalities!;
-      assert.ok(Math.abs(cardinalities[0].x - cardinalities[1].x) >= 40);
+      // Kardinalitas ditempatkan oleh routeAll (penempat label U3): kedua kotaknya tidak saling menimpa.
+      const [a, b] = routeAll(data.nodes, data.edges)[0]!.route.cardinalities!.map(cardBox);
+      assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, JSON.stringify([a, b]));
     }
     const result = validateDiagramData(data.nodes, data.edges, fixture.type);
     assert.equal(result.ok, true, `${fixture.type}: ${result.errors.join(" | ")}`);

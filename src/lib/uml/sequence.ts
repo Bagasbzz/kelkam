@@ -5,7 +5,7 @@ import {
   ACTIVATION_MIN_HEIGHT, ACTIVATION_NEST, ACTIVATION_WIDTH,
   FRAGMENT_BOTTOM, FRAGMENT_FONT, FRAGMENT_GUARD_ROW, FRAGMENT_HEADER, FRAGMENT_PAD,
   LIFELINE_HEADER_HEIGHT, NOTE_FONT, NOTE_GAP, NOTE_MAX_TEXT_WIDTH, NOTE_PAD_Y,
-  SEQ_FIRST_MESSAGE_OFFSET, SEQ_ROW_GAP, SEQ_SELF_LOOP_H, SEQ_START_X,
+  SEQ_FIRST_MESSAGE_OFFSET, SEQ_LABEL_MIN_WIDTH, SEQ_MESSAGE_FONT, SEQ_ROW_GAP, SEQ_SELF_LOOP_H, SEQ_SELF_LOOP_W, SEQ_START_X,
   SEQ_TAIL, SEQ_TOP_Y, sequenceGap,
 } from "./theme";
 import { UML_LIMITS, overLimitMessage } from "./limits";
@@ -26,7 +26,7 @@ export const FRAGMENT_KINDS = ["alt", "opt", "loop", "par", "break", "critical"]
 export const isSequenceNode = (node: { type: string }) => ["lifeline", "activation", "fragment", "note", "ref"].includes(node.type);
 export const messageKind = (message: { kind?: MessageKind; return?: boolean; dashed?: boolean }): MessageKind =>
   message.kind ?? (message.return || message.dashed ? "return" : "sync");
-export const sequenceHeaderHeight = (kind?: ParticipantKind) => kind && kind !== "participant" ? 80 : LIFELINE_HEADER_HEIGHT;
+export const sequenceHeaderHeight = (kind?: ParticipantKind) => kind && kind !== "participant" ? 96 : LIFELINE_HEADER_HEIGHT;
 
 export function sequenceSpecErrors(spec: SequenceSpec): string[] {
   const errors: string[] = [];
@@ -85,7 +85,15 @@ export function sequenceToDiagram(spec: SequenceSpec): { nodes: DiagramNode[]; e
   const messages = spec.messages ?? [];
   const fragments = spec.fragments ?? [];
   const notes = spec.notes ?? [];
-  const gap = sequenceGap(participants.length);
+  // Prototipe cetak: jarak lifeline mengikuti lebar nama terlebar (nama boleh 2 baris).
+  const headWidths = participants.map((p) => lifelineWidth(p.name, 200));
+  const gap = Math.max(sequenceGap(participants.length), ...headWidths.map((w) => w + 12));
+  const indexOf = (id: string) => participants.findIndex((p) => p.id === id);
+  /** Baris label pesan pada font penuh; label lebih dari 2 baris diberi ruang tambahan. */
+  const labelLines = (m: { from: string; to: string; text: string }, n: number) => {
+    const span = m.from === m.to ? SEQ_SELF_LOOP_W : Math.abs(indexOf(m.to) - indexOf(m.from)) * gap;
+    return wrapLabel(`${n}. ${m.text}`, Math.max(SEQ_LABEL_MIN_WIDTH, span - 12) - 12, SEQ_MESSAGE_FONT, true).length;
+  };
   const nodes: DiagramNode[] = [];
   const ys: number[] = [];
   const frameStarts = new Map<number, number>();
@@ -95,7 +103,7 @@ export function sequenceToDiagram(spec: SequenceSpec): { nodes: DiagramNode[]; e
     const depth = fragments.filter((g) => g !== f && g.from <= f.from && g.to >= f.to).length;
     const span = positions.length ? Math.max(...positions) - Math.min(...positions) : 0;
     const width = Math.max(150, span * gap + 2 * Math.max(16, FRAGMENT_PAD - depth * 10));
-    return wrapLabel(`[${guard}]`, width - 20, FRAGMENT_FONT).length * 17;
+    return wrapLabel(`[${guard}]`, width - 20, FRAGMENT_FONT).length * FRAGMENT_FONT * 1.2;
   };
   let cursor = SEQ_TOP_Y + Math.max(LIFELINE_HEADER_HEIGHT, ...participants.map((p) => sequenceHeaderHeight(p.kind))) + SEQ_FIRST_MESSAGE_OFFSET;
   const addNotes = (after: number) => {
@@ -122,6 +130,7 @@ export function sequenceToDiagram(spec: SequenceSpec): { nodes: DiagramNode[]; e
       frameStarts.set(j, cursor - 32);
       cursor += Math.max(FRAGMENT_HEADER + 16, 22 + guardHeight(f, f.operands[0]?.guard ?? "") + 8);
     });
+    cursor += Math.max(0, labelLines(m, index) - 2) * SEQ_MESSAGE_FONT * 1.2;
     ys.push(cursor);
     cursor += (m.from === m.to ? SEQ_SELF_LOOP_H : 0);
     cursor += fragments.filter((f) => f.to === index).length * FRAGMENT_BOTTOM;
@@ -136,7 +145,7 @@ export function sequenceToDiagram(spec: SequenceSpec): { nodes: DiagramNode[]; e
     const header = sequenceHeaderHeight(p.kind);
     const y = createIndex < 0 ? SEQ_TOP_Y : ys[createIndex] - header / 2;
     const end = destroyIndex < 0 ? bottom : ys[destroyIndex];
-    nodes.push({ id: p.id, type: "lifeline", text: p.name, lines: [p.name], x: 0, y, width: lifelineWidth(p.name, gap - 12), height: Math.max(header, end - y), participantKind: p.kind, created: createIndex >= 0, destroyed: destroyIndex >= 0, pinned: true });
+    nodes.push({ id: p.id, type: "lifeline", text: p.name, lines: [p.name], x: 0, y, width: lifelineWidth(p.name, 200), height: Math.max(header, end - y), participantKind: p.kind, created: createIndex >= 0, destroyed: destroyIndex >= 0, pinned: true });
   });
   (spec.activations ?? []).forEach((a, i) => {
     if (!ys[a.from - 1] || !ys[a.to - 1]) return;

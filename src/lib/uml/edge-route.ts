@@ -64,7 +64,7 @@ export interface EdgeRoute {
 export const snap = (value: number) => Math.round(value / GRID_STEP) * GRID_STEP;
 
 const MAX_PLAIN_LABEL_WIDTH = 200;
-const SEQ_MAX_LINES = 2;
+const SEQ_MAX_LINES = 3;
 /** Jarak jalur cabang side-down dari sisi terluar node (tetap di dalam lane: LANE_PAD + sisa lebar). */
 const SIDE_OFFSET = 16;
 
@@ -82,10 +82,10 @@ function boxFor(lines: string[], fontSize: number, bold: boolean): EdgeLabelLayo
 }
 
 /** Label edge biasa (Ya/Tidak, relasi use case): 1 baris bila muat, maks ±200 px. */
-export function layoutPlainLabel(label: string): EdgeLabelLayout | null {
+export function layoutPlainLabel(label: string, maxWidth = MAX_PLAIN_LABEL_WIDTH): EdgeLabelLayout | null {
   const clean = label.replace(/\s+/g, " ").trim();
   if (!clean) return null;
-  const lines = wrapLabel(clean, MAX_PLAIN_LABEL_WIDTH - EDGE_LABEL_PAD_X * 2, EDGE_LABEL_FONT, false);
+  const lines = wrapLabel(clean, maxWidth - EDGE_LABEL_PAD_X * 2, EDGE_LABEL_FONT, false);
   return boxFor(lines, EDGE_LABEL_FONT, false);
 }
 
@@ -130,8 +130,195 @@ function exitPoint(node: DiagramNode, side: "right" | "left" | "bottom" | "top")
 const centerX = (node: DiagramNode) => node.x + (node.offsetX || 0) + node.width / 2;
 const centerY = (node: DiagramNode) => node.y + (node.offsetY || 0) + (node.type === "interface" ? 10 : node.type === "initial" || node.type === "final" ? 12 : node.height / 2);
 
+// ---------------------------------------------------------------------------
+// Prototipe cetak: rute relasi struktural yang menghindari kotak lain.
+// ---------------------------------------------------------------------------
+
+interface Rect { x: number; y: number; w: number; h: number }
+const rectOf = (n: DiagramNode, pad = 0): Rect => ({ x: n.x + (n.offsetX || 0) - pad, y: n.y + (n.offsetY || 0) - pad, w: n.width + pad * 2, h: n.height + pad * 2 });
+const compactNode = (n: DiagramNode) => ["initial", "final", "interface"].includes(n.type);
+
+function segmentHits(a: Point, b: Point, r: Rect): boolean {
+  const minX = Math.min(a.x, b.x), maxX = Math.max(a.x, b.x), minY = Math.min(a.y, b.y), maxY = Math.max(a.y, b.y);
+  return maxX > r.x && minX < r.x + r.w && maxY > r.y && minY < r.y + r.h;
+}
+
+function contains(outer: DiagramNode, inner: DiagramNode) {
+  const o = rectOf(outer), i = rectOf(inner);
+  return outer.id !== inner.id && i.x >= o.x && i.y >= o.y && i.x + i.w <= o.x + o.w && i.y + i.h <= o.y + o.h;
+}
+
+/** Titik pada sisi node; `along` = koordinat sepanjang sisi (diabaikan untuk node kecil). */
+function sidePoint(node: DiagramNode, side: "right" | "left" | "bottom" | "top", along?: number): Point {
+  const base = exitPoint(node, side);
+  if (along === undefined || compactNode(node)) return base;
+  return side === "left" || side === "right" ? { x: base.x, y: along } : { x: along, y: base.y };
+}
+
+/** Ruas garis lain yang sudah digambar: menimpa searah (berimpit) sangat dihindari, menyilang sedikit dihindari. */
+function overlapPenalty(route: Point[], occupied: Point[][]): number {
+  let penalty = 0;
+  for (let i = 1; i < route.length; i += 1) {
+    const a = route[i - 1], b = route[i];
+    for (const other of occupied) {
+      for (let j = 1; j < other.length; j += 1) {
+        const c = other[j - 1], d = other[j];
+        const abV = a.x === b.x, cdV = c.x === d.x;
+        if (abV && cdV && Math.abs(a.x - c.x) < 8) {
+          const lo = Math.max(Math.min(a.y, b.y), Math.min(c.y, d.y)), hi = Math.min(Math.max(a.y, b.y), Math.max(c.y, d.y));
+          if (hi - lo > 4) penalty += 5_000;
+        } else if (!abV && !cdV && Math.abs(a.y - c.y) < 8) {
+          const lo = Math.max(Math.min(a.x, b.x), Math.min(c.x, d.x)), hi = Math.min(Math.max(a.x, b.x), Math.max(c.x, d.x));
+          if (hi - lo > 4) penalty += 5_000;
+        } else if (abV !== cdV) {
+          const [v1, v2, h1, h2] = abV ? [a, b, c, d] : [c, d, a, b];
+          if (v1.x > Math.min(h1.x, h2.x) && v1.x < Math.max(h1.x, h2.x) && h1.y > Math.min(v1.y, v2.y) && h1.y < Math.max(v1.y, v2.y)) penalty += 60;
+        }
+      }
+    }
+  }
+  return penalty;
+}
+
+export function bestStructuralRoute(from: DiagramNode, to: DiagramNode, nodes: DiagramNode[], occupied: Point[][] = [], labelSize: { w: number; h: number } | null = null): Point[] {
+  const obstacles = nodes
+    .filter((n) => n.id !== from.id && n.id !== to.id && !["lifeline", "activation", "fragment"].includes(n.type) && !contains(n, from) && !contains(n, to))
+    .map((n) => rectOf(n, 6));
+  const fr = rectOf(from), tr = rectOf(to);
+  const candidates: Point[][] = [];
+  const fcx = centerX(from), fcy = centerY(from), tcx = centerX(to), tcy = centerY(to);
+  const right = tcx >= fcx, down = tcy >= fcy;
+  // Garis lurus bila rentang saling tumpang tindih.
+  const ox1 = Math.max(fr.x, tr.x) + 16, ox2 = Math.min(fr.x + fr.w, tr.x + tr.w) - 16;
+  if (ox2 >= ox1 && !compactNode(from) && !compactNode(to)) {
+    for (const f of [0.5, 0.25, 0.75]) {
+      const x = ox1 + (ox2 - ox1) * f;
+      candidates.push([sidePoint(from, down ? "bottom" : "top", x), sidePoint(to, down ? "top" : "bottom", x)]);
+    }
+  }
+  const oy1 = Math.max(fr.y, tr.y) + 16, oy2 = Math.min(fr.y + fr.h, tr.y + tr.h) - 16;
+  if (oy2 >= oy1 && !compactNode(from) && !compactNode(to)) {
+    for (const f of [0.5, 0.25, 0.75]) {
+      const y = oy1 + (oy2 - oy1) * f;
+      candidates.push([sidePoint(from, right ? "right" : "left", y), sidePoint(to, right ? "left" : "right", y)]);
+    }
+  }
+  // Z horizontal dan vertikal dengan beberapa posisi belokan dan titik sambung tersebar di sisi kotak
+  // (beberapa garis ke satu sisi tidak menumpuk di titik tengah yang sama).
+  const at = (node: DiagramNode, side: "right" | "left" | "bottom" | "top", f: number) => {
+    if (compactNode(node)) return exitPoint(node, side);
+    const r = rectOf(node);
+    return side === "left" || side === "right" ? sidePoint(node, side, snap(r.y + r.h * f)) : sidePoint(node, side, snap(r.x + r.w * f));
+  };
+  const spread = [0.5, 0.3, 0.7, 0.18, 0.82];
+  for (const fa of spread) for (const fb of spread) {
+    for (const f of [0.5, 0.3, 0.7]) {
+      const a = at(from, right ? "right" : "left", fa), b = at(to, right ? "left" : "right", fb);
+      const mx = snap(a.x + (b.x - a.x) * f);
+      candidates.push([a, { x: mx, y: a.y }, { x: mx, y: b.y }, b]);
+      const c = at(from, down ? "bottom" : "top", fa), d = at(to, down ? "top" : "bottom", fb);
+      const my = snap(c.y + (d.y - c.y) * f);
+      candidates.push([c, { x: c.x, y: my }, { x: d.x, y: my }, d]);
+    }
+    // Bentuk L.
+    const a = at(from, right ? "right" : "left", fa), b = at(to, down ? "top" : "bottom", fb);
+    candidates.push([a, { x: b.x, y: a.y }, b]);
+    const c = at(from, down ? "bottom" : "top", fa), d = at(to, right ? "left" : "right", fb);
+    candidates.push([c, { x: c.x, y: d.y }, d]);
+  }
+  // Memutar lewat luar (atas/bawah/kiri/kanan semua kotak di antaranya) bila jalur dalam tertutup.
+  {
+    const all = obstacles.concat([fr, tr]);
+    const minX = Math.min(...all.map((r) => r.x)) - 24, maxX = Math.max(...all.map((r) => r.x + r.w)) + 24;
+    const minY = Math.min(...all.map((r) => r.y)) - 24, maxY = Math.max(...all.map((r) => r.y + r.h)) + 24;
+    for (const fa of [0.5, 0.3, 0.7]) for (const fb of [0.5, 0.3, 0.7]) {
+      for (const [sa, sb, k] of [["top", "top", minY], ["bottom", "bottom", maxY]] as const) {
+        const a = at(from, sa, fa), b = at(to, sb, fb);
+        candidates.push([a, { x: a.x, y: snap(k) }, { x: b.x, y: snap(k) }, b]);
+      }
+      for (const [sa, sb, k] of [["left", "left", minX], ["right", "right", maxX]] as const) {
+        const a = at(from, sa, fa), b = at(to, sb, fb);
+        candidates.push([a, { x: snap(k), y: a.y }, { x: snap(k), y: b.y }, b]);
+      }
+    }
+  }
+  // Patahan Z yang selisihnya < 8 px diluruskan (tidak ada "tangga" kecil di tengah garis).
+  for (let i = 0; i < candidates.length; i += 1) {
+    const r = candidates[i];
+    if (r.length !== 4) continue;
+    const [p0, , , p3] = r;
+    if (r[1].y === p0.y && r[2].y === p3.y && Math.abs(p0.y - p3.y) < 8) candidates[i] = [p0, { x: p3.x, y: p0.y }];
+    else if (r[1].x === p0.x && r[2].x === p3.x && Math.abs(p0.x - p3.x) < 8) candidates[i] = [p0, { x: p0.x, y: p3.y }];
+  }
+  let best = candidates[0], bestScore = Infinity;
+  for (const route of candidates) {
+    // Rute tidak boleh menembus kotak asal/tujuan.
+    let hits = 0;
+    for (let i = 1; i < route.length; i += 1) {
+      for (const r of obstacles) if (segmentHits(route[i - 1], route[i], r)) hits += 1;
+      // Ruas tengah tidak boleh kembali menembus kotak asal/tujuan.
+      const shrink = (r: Rect): Rect => ({ x: r.x + 2, y: r.y + 2, w: r.w - 4, h: r.h - 4 });
+      if (i > 1 && segmentHits(route[i - 1], route[i], shrink(fr))) hits += 1;
+      if (i < route.length - 1 && segmentHits(route[i - 1], route[i], shrink(tr))) hits += 1;
+    }
+    const length = route.slice(1).reduce((sum, p, i) => sum + Math.abs(p.x - route[i].x) + Math.abs(p.y - route[i].y), 0);
+    let score = hits * 10_000 + length + (route.length - 2) * 40 + overlapPenalty(route, occupied);
+    // Ruas pertama/terakhir terlalu pendek → patahan kecil dan panah tidak terbaca.
+    if (route.length > 2) {
+      const seg = (i: number) => Math.abs(route[i].x - route[i - 1].x) + Math.abs(route[i].y - route[i - 1].y);
+      if (seg(1) < 10) score += 5_000;
+      if (seg(route.length - 1) < 18) score += 5_000;
+    }
+    // Rute berlabel harus punya ruang kosong untuk labelnya (label tidak boleh menimpa kotak).
+    if (labelSize && score < bestScore) {
+      const boxes = nodes.filter((n) => !["lifeline", "activation", "fragment"].includes(n.type) && !nodes.some((c) => c.parentId === n.id)).map((n) => rectOf(n, 4));
+      const free = (b: Rect) => !boxes.some((r) => b.x < r.x + r.w && r.x < b.x + b.w && b.y < r.y + r.h && r.y < b.y + b.h);
+      const { w, h } = labelSize;
+      let ok = false;
+      for (let i = 1; i < route.length && !ok; i += 1) {
+        const p = route[i - 1], q = route[i];
+        for (const t of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+          const mx = p.x + (q.x - p.x) * t, my = p.y + (q.y - p.y) * t;
+          const spots: Rect[] = p.x === q.x
+            ? [{ x: mx + 6, y: my - h / 2, w, h }, { x: mx - 6 - w, y: my - h / 2, w, h }]
+            : [{ x: mx - w / 2, y: my - h - 4, w, h }, { x: mx - w / 2, y: my + 4, w, h }];
+          if (spots.some(free)) { ok = true; break; }
+        }
+      }
+      if (!ok) score += 3_000;
+    }
+    // Lingkaran kecil (interface/awal/akhir) punya nama di bawahnya: jangan masuk/keluar lewat bawah.
+    if (compactNode(to) && Math.abs(route[route.length - 1].y - exitPoint(to, "bottom").y) < 1 && Math.abs(route[route.length - 1].x - exitPoint(to, "bottom").x) < 1) score += 3_000;
+    if (compactNode(from) && Math.abs(route[0].y - exitPoint(from, "bottom").y) < 1 && Math.abs(route[0].x - exitPoint(from, "bottom").x) < 1) score += 3_000;
+    if (score < bestScore) { best = route; bestScore = score; }
+  }
+  return best;
+}
+
+/** Rute ke/dari konektor halaman (lingkaran berhuruf): garis lurus bila sejajar, selain itu bentuk L. */
+export function connectorRoute(from: DiagramNode, to: DiagramNode): Point[] {
+  const fr = rectOf(from), tr = rectOf(to);
+  const ox1 = Math.max(fr.x, tr.x), ox2 = Math.min(fr.x + fr.w, tr.x + tr.w);
+  if (ox2 - ox1 >= 8) {
+    const x = snap((ox1 + ox2) / 2);
+    return centerY(to) > centerY(from)
+      ? [{ x, y: fr.y + fr.h }, { x, y: tr.y }]
+      : [{ x, y: fr.y }, { x, y: tr.y + tr.h }];
+  }
+  const oy1 = Math.max(fr.y, tr.y), oy2 = Math.min(fr.y + fr.h, tr.y + tr.h);
+  if (oy2 - oy1 >= 8) {
+    const y = snap((oy1 + oy2) / 2);
+    return centerX(to) > centerX(from)
+      ? [{ x: fr.x + fr.w, y }, { x: tr.x, y }]
+      : [{ x: fr.x, y }, { x: tr.x + tr.w, y }];
+  }
+  const a = exitPoint(from, centerY(to) > centerY(from) ? "bottom" : "top");
+  const b = exitPoint(to, centerX(to) > centerX(from) ? "left" : "right");
+  return [a, { x: a.x, y: b.y }, b];
+}
+
 /** Hitung jalur garis + posisi label untuk satu edge. */
-export function routeEdge(edge: DiagramEdge, from: DiagramNode, to: DiagramNode, nodes: DiagramNode[] = []): EdgeRoute {
+export function routeEdge(edge: DiagramEdge, from: DiagramNode, to: DiagramNode, nodes: DiagramNode[] = [], occupied: Point[][] = []): EdgeRoute {
   const kind = messageKind(edge);
   const marker = kind === "async" || kind === "return" || kind === "create"
     ? "open" as const
@@ -171,19 +358,26 @@ export function routeEdge(edge: DiagramEdge, from: DiagramNode, to: DiagramNode,
 
   const plain = edge.label ? layoutPlainLabel(edge.label) : null;
 
+  if (from.type === "connector" || to.type === "connector") {
+    const points = connectorRoute(from, to);
+    const [p0, p1] = points;
+    const horizontal = p0.y === p1.y;
+    const w = plain?.width ?? 0, h = plain?.height ?? 0;
+    return {
+      points,
+      path: toPath(points),
+      marker: "solid",
+      label: place(plain, horizontal ? (p0.x + p1.x) / 2 : p0.x + 6 + w / 2, horizontal ? p0.y - 3 - h / 2 : p0.y + 4 + h / 2),
+    };
+  }
   if (edge.relation) {
-    const dx = centerX(to) - centerX(from), dy = centerY(to) - centerY(from);
     let points: Point[];
     if (from.id === to.id) {
       const x = from.x + from.width + (from.offsetX ?? 0), y = centerY(from);
       const bottom = y + Math.min(32, from.height / 2 - 4);
       points = [{ x, y: y - 12 }, { x: x + 44, y: y - 12 }, { x: x + 44, y: bottom }, { x, y: bottom }];
-    } else if (Math.abs(dx) >= Math.abs(dy)) {
-      const a = exitPoint(from, dx > 0 ? "right" : "left"), b = exitPoint(to, dx > 0 ? "left" : "right");
-      points = [a, { x: (a.x + b.x) / 2, y: a.y }, { x: (a.x + b.x) / 2, y: b.y }, b];
     } else {
-      const a = exitPoint(from, dy > 0 ? "bottom" : "top"), b = exitPoint(to, dy > 0 ? "top" : "bottom");
-      points = [a, { x: a.x, y: (a.y + b.y) / 2 }, { x: b.x, y: (a.y + b.y) / 2 }, b];
+      points = bestStructuralRoute(from, to, nodes, occupied, plain ? { w: Math.min(plain.width, layoutPlainLabel(edge.label ?? "", 90)?.width ?? plain.width), h: plain.height } : null);
     }
     const a = points[0], b = points[points.length - 1];
     let labelStart = points[0], labelEnd = points[1];
@@ -196,7 +390,7 @@ export function routeEdge(edge: DiagramEdge, from: DiagramNode, to: DiagramNode,
       if (!value) return [];
       const p = start ? a : b, next = start ? points[1] : points[points.length - 2];
       const length = Math.hypot(next.x - p.x, next.y - p.y) || 1;
-      return [{ text: value, x: p.x + (next.x - p.x) / length * 26 + (Math.abs(next.x - p.x) < 1 ? 20 : 0), y: p.y + (next.y - p.y) / length * 26 - 12 }];
+      return [{ text: value, x: p.x + (next.x - p.x) / length * 32 + (Math.abs(next.x - p.x) < 1 ? 22 : 0), y: p.y + (next.y - p.y) / length * 32 - (Math.abs(next.x - p.x) < 1 ? 0 : 14) }];
     };
     return {
       points, path: toPath(points),
@@ -210,6 +404,20 @@ export function routeEdge(edge: DiagramEdge, from: DiagramNode, to: DiagramNode,
 
   // Use case: garis lurus antar pusat.
   if (["actor", "usecase"].includes(from.type) || ["actor", "usecase"].includes(to.type)) {
+    // Prototipe cetak: aktor → ujung oval di sisi aktor (oval satu kolom sama lebar → ujungnya segaris),
+    // sehingga garis ke oval atas/bawah lewat di luar oval lain, tidak menembusnya.
+    const actor = from.type === "actor" ? from : to.type === "actor" ? to : null;
+    const uc = actor === from ? to : from;
+    if (actor && uc.type === "usecase") {
+      const actorLeft = centerX(actor) < centerX(uc);
+      const ax = snap(centerX(actor) + (actorLeft ? 22 : -22));
+      const ay = snap(actor.y + (actor.offsetY || 0) + 30);
+      const ux = snap(actorLeft ? uc.x + (uc.offsetX || 0) : uc.x + (uc.offsetX || 0) + uc.width);
+      const uy = snap(centerY(uc));
+      const points = actor === from ? [{ x: ax, y: ay }, { x: ux, y: uy }] : [{ x: ux, y: uy }, { x: ax, y: ay }];
+      // Asosiasi aktor–use case tanpa mata panah (notasi UML).
+      return { points, path: toPath(points), marker: "solid", endMarker: "none", label: place(plain, (ax + ux) / 2, (ay + uy) / 2) };
+    }
     const points = [{ x: snap(centerX(from)), y: snap(centerY(from)) }, { x: snap(centerX(to)), y: snap(centerY(to)) }];
     return {
       points,
@@ -268,42 +476,130 @@ export function routeEdge(edge: DiagramEdge, from: DiagramNode, to: DiagramNode,
     const start = right ? fromRight : fromLeft;
     const sx = snap(start.x);
     const sy = snap(start.y);
-    const useTop = right ? toX < sx : toX + to.width > sx;
-    const end = useTop ? toTop : right ? toLeft : toRight;
-    const ex = snap(end.x);
-    const ey = snap(end.y);
-    const reach = Math.max(40, Math.min(96, Math.abs(ex - sx) / 2));
-    const bendX = snap(right ? sx + reach : sx - reach);
-    points = [{ x: sx, y: sy }, { x: bendX, y: sy }, { x: bendX, y: ey }, { x: ex, y: ey }];
+    // Prototipe cetak: bila pusat target sudah di luar sudut asal, cabang berbentuk L (keluar samping, turun
+    // tepat ke atas target). Dulu belokan tetap 40 px bisa jatuh DI DALAM kotak target sehingga panah hilang
+    // dan muncul potongan garis kecil di sisi kotak.
+    const tcx = snap(centerX(to));
+    if (right ? tcx > sx + 20 : tcx < sx - 20) {
+      points = [{ x: sx, y: sy }, { x: tcx, y: sy }, { x: tcx, y: snap(toTop.y) }];
+    } else {
+      const end = right ? toLeft : toRight;
+      const ex = snap(end.x);
+      const ey = snap(end.y);
+      const reach = Math.max(40, Math.min(96, Math.abs(ex - sx) / 2));
+      const bendX = snap(right ? Math.max(sx + reach, toX + to.width + SIDE_OFFSET) : Math.min(sx - reach, toX - SIDE_OFFSET));
+      points = [{ x: sx, y: sy }, { x: bendX, y: sy }, { x: bendX, y: ey }, { x: snap(right ? toRight.x : toLeft.x), y: ey }];
+    }
     // Label tepat di luar sudut node asal, di atas garis keluar.
     label = place(plain, right ? sx + 4 + w / 2 : sx - 4 - w / 2, sy - 3 - h / 2);
   } else if (upwardOrLoop) {
-    // Loop balik: keluar dari SISI node asal (bukan bawah) supaya tidak menyeberangi node yang
-    // ditumpuk tepat di bawahnya, lewat luar kedua node, lalu masuk dari atas target.
-    const goLeft = horizontalDelta < 0 || (horizontalDelta === 0 && edge.direction === "left");
-    const edgeX = goLeft ? Math.min(fromX, toX) : Math.max(fromX + from.width, toX + to.width);
-    const routeX = snap(goLeft ? edgeX - LOOP_OFFSET : edgeX + LOOP_OFFSET);
-    const start = goLeft ? fromLeft : fromRight;
-    const sx = snap(start.x);
-    const sy = snap(start.y);
-    // Masuk dari sisi target yang searah (bukan atas) → tidak bertemu panah masuk lain di atas target.
-    const entry = goLeft ? toLeft : toRight;
-    const ey = snap(entry.y);
-    points = [
-      { x: sx, y: sy }, { x: routeX, y: sy },
-      { x: routeX, y: ey }, { x: snap(entry.x), y: ey },
-    ];
+    // Loop balik: keluar dari SISI node asal, lewat luar SEMUA node di antara asal dan target, masuk dari sisi
+    // target. Prototipe cetak: sisi kiri/kanan dipilih yang tidak menabrak kotak lain (dulu hanya melihat dua node,
+    // sehingga garis balik bisa menembus belah ketupat di antaranya).
+    const top = Math.min(to.y + (to.offsetY || 0), from.y + (from.offsetY || 0));
+    const bottom = Math.max(to.y + (to.offsetY || 0) + to.height, from.y + (from.offsetY || 0) + from.height);
+    const between = nodes.filter((n) => n.id !== from.id && n.id !== to.id && n.y + (n.offsetY || 0) < bottom && n.y + (n.offsetY || 0) + n.height > top);
+    const others = nodes.filter((n) => n.id !== from.id && n.id !== to.id).map((n) => rectOf(n, 4));
+    const candidate = (goLeft: boolean) => {
+      const xs = [fromX, toX, ...between.map((n) => n.x + (n.offsetX || 0))];
+      const xe = [fromX + from.width, toX + to.width, ...between.map((n) => n.x + (n.offsetX || 0) + n.width)];
+      const routeX = snap(goLeft ? Math.min(...xs) - LOOP_OFFSET : Math.max(...xe) + LOOP_OFFSET);
+      const start = goLeft ? fromLeft : fromRight;
+      const entry = goLeft ? toLeft : toRight;
+      const pts = [{ x: snap(start.x), y: snap(start.y) }, { x: routeX, y: snap(start.y) }, { x: routeX, y: snap(entry.y) }, { x: snap(entry.x), y: snap(entry.y) }];
+      let hits = 0;
+      for (let i = 1; i < pts.length; i += 1) for (const r of others) if (segmentHits(pts[i - 1], pts[i], r)) hits += 1;
+      const length = pts.slice(1).reduce((sum, p, i) => sum + Math.abs(p.x - pts[i].x) + Math.abs(p.y - pts[i].y), 0);
+      return { pts, goLeft, score: hits * 10_000 + length };
+    };
+    const preferLeft = horizontalDelta < 0 || (horizontalDelta === 0 && edge.direction === "left");
+    const a = candidate(preferLeft), b = candidate(!preferLeft);
+    const chosen = b.score < a.score ? b : a;
+    points = chosen.pts;
+    const [sx, sy] = [points[0].x, points[0].y];
     // Label di atas garis keluar, di sisi luar node asal.
-    label = place(plain, goLeft ? sx - 4 - w / 2 : sx + 4 + w / 2, sy - 3 - h / 2);
+    label = place(plain, chosen.goLeft ? sx - 4 - w / 2 : sx + 4 + w / 2, sy - 3 - h / 2);
   } else if (Math.abs(x1 - x2) <= 8) {
     points = [{ x: x1, y: y1 }, { x: x1, y: y2 }];
     // Label (Ya/Tidak) dekat node asal & di samping garis, tidak menutupi garis.
-    label = place(plain, x1 + 6 + w / 2, y1 + 4 + h / 2);
+    // Prototipe cetak: dari belah ketupat, label ditaruh di samping ujung bawah (di luar sisi miring),
+    // bukan di celah antarbaris yang lebih pendek dari tinggi label.
+    label = from.type === "decision"
+      ? (() => {
+          // Tepat di samping garis, di celah bawah ujung belah ketupat (celah ini diberi ruang ekstra saat layout).
+          const left = edge.direction === "left" || /^(tidak|no)$/i.test(edge.label ?? "");
+          return place(plain, left ? x1 - 6 - w / 2 : x1 + 6 + w / 2, y1 + 4 + h / 2);
+        })()
+      : place(plain, x1 + 6 + w / 2, y1 + 4 + h / 2);
   } else {
-    const midY = snap(y1 + (y2 - y1) / 2);
-    points = [{ x: x1, y: y1 }, { x: x1, y: midY }, { x: x2, y: midY }, { x: x2, y: y2 }];
-    const side = x2 > x1 ? 1 : -1;
-    label = place(plain, x1 + side * (6 + w / 2), y1 + 4 + h / 2);
+    // Prototipe cetak: target di kolom/lane lain → bentuk L (keluar samping, turun ke atas target) supaya
+    // ruas terakhir cukup panjang untuk panah. Z lama membagi celah antarbaris (±28 px) jadi dua patahan pendek.
+    const tcx = snap(centerX(to));
+    const sideOut = tcx > fromX + from.width + 12 ? fromRight : tcx < fromX - 12 ? fromLeft : null;
+    if (sideOut && toTop.y - sideOut.y >= 30) {
+      const sx = snap(sideOut.x), sy = snap(sideOut.y);
+      points = [{ x: sx, y: sy }, { x: tcx, y: sy }, { x: tcx, y: snap(toTop.y) }];
+      label = place(plain, sx + (tcx > sx ? 4 + w / 2 : -4 - w / 2), sy - 3 - h / 2);
+    } else {
+      const midY = snap(y1 + (y2 - y1) / 2);
+      points = [{ x: x1, y: y1 }, { x: x1, y: midY }, { x: x2, y: midY }, { x: x2, y: y2 }];
+      const side = x2 > x1 ? 1 : -1;
+      label = place(plain, x1 + side * (6 + w / 2), y1 + 4 + h / 2);
+    }
+  }
+
+  // Prototipe cetak: bila rute menembus kotak lain, pilih rute alternatif yang bersih.
+  const others = nodes.filter((n) => n.id !== from.id && n.id !== to.id && !["lifeline", "activation", "fragment"].includes(n.type)).map((n) => rectOf(n, 6));
+  const hitsOf = (pts: Point[]) => {
+    let hits = 0;
+    for (let i = 1; i < pts.length; i += 1) for (const r of others) if (segmentHits(pts[i - 1], pts[i], r)) hits += 1;
+    return hits;
+  };
+  if (others.length && (hitsOf(points) > 0 || overlapPenalty(points, occupied) >= 5_000)) {
+    const fromTop = from.y + (from.offsetY || 0), toTopY = to.y + (to.offsetY || 0);
+    const band = nodes.filter((n) => n.y + (n.offsetY || 0) < Math.max(fromTop + from.height, toTopY + to.height) && n.y + (n.offsetY || 0) + n.height > Math.min(fromTop, toTopY));
+    const minX = Math.min(...band.map((n) => n.x + (n.offsetX || 0))) - LOOP_OFFSET;
+    const maxX = Math.max(...band.map((n) => n.x + (n.offsetX || 0) + n.width)) + LOOP_OFFSET;
+    const tcx = snap(centerX(to));
+    const below = toTop.y > fromBottom.y;
+    const candidates: Point[][] = [points];
+    // Masuk dari sisi target yang menghadap asal, lewat celah tepat di samping target.
+    if (below) {
+      const targetLeftOfSource = centerX(to) < centerX(from);
+      const s = targetLeftOfSource ? fromLeft : fromRight;
+      const gx = snap(targetLeftOfSource ? toX + to.width + 22 : toX - 22);
+      const entry = targetLeftOfSource ? toRight : toLeft;
+      if (targetLeftOfSource ? gx < s.x - 10 : gx > s.x + 10) {
+        candidates.push([{ x: snap(s.x), y: snap(s.y) }, { x: gx, y: snap(s.y) }, { x: gx, y: snap(entry.y) }, { x: snap(entry.x), y: snap(entry.y) }]);
+      }
+    }
+    for (const s of [fromLeft, fromRight]) {
+      const sx = snap(s.x), sy = snap(s.y);
+      if (below) candidates.push([{ x: sx, y: sy }, { x: tcx, y: sy }, { x: tcx, y: snap(toTop.y) }]);
+      for (const rx of [snap(minX), snap(maxX)]) {
+        const entry = rx < centerX(to) ? toLeft : toRight;
+        candidates.push([{ x: sx, y: sy }, { x: rx, y: sy }, { x: rx, y: snap(entry.y) }, { x: snap(entry.x), y: snap(entry.y) }]);
+        if (below) candidates.push([{ x: sx, y: sy }, { x: rx, y: sy }, { x: rx, y: snap(toTop.y - 18) }, { x: tcx, y: snap(toTop.y - 18) }, { x: tcx, y: snap(toTop.y) }]);
+      }
+    }
+    if (below) {
+      for (const f of [0.25, 0.5, 0.75]) {
+        const my = snap(fromBottom.y + (toTop.y - fromBottom.y) * f);
+        candidates.push([{ x: x1, y: y1 }, { x: x1, y: my }, { x: x2, y: my }, { x: x2, y: y2 }]);
+      }
+    }
+    let best = points, bestScore = Infinity;
+    for (const pts of candidates) {
+      const length = pts.slice(1).reduce((sum, p, i) => sum + Math.abs(p.x - pts[i].x) + Math.abs(p.y - pts[i].y), 0);
+      const score = hitsOf(pts) * 10_000 + length + (pts.length - 2) * 40 + overlapPenalty(pts, occupied);
+      if (score < bestScore) { best = pts; bestScore = score; }
+    }
+    if (best !== points) {
+      points = best;
+      const [p0, p1] = points;
+      const horizontal = p0.y === p1.y;
+      label = place(plain, horizontal ? p0.x + (p1.x > p0.x ? 4 + w / 2 : -4 - w / 2) : p0.x + 6 + w / 2, horizontal ? p0.y - 3 - h / 2 : p0.y + 4 + h / 2);
+    }
   }
 
   return { points, path: toPath(points), label, marker: "solid" };

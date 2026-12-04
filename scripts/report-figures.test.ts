@@ -183,6 +183,10 @@ async function mockedSessionExport() {
     docx: { Packer: { toBuffer: async () => Buffer.from("docx") } },
     "@/lib/report/figure-placeholders": figureHelpers,
     "@/lib/report/report-intent": intentHelpers,
+    // Aturan cetak U3: modul asli (murni, tanpa server).
+    "@/lib/types/diagram": await import("../src/lib/types/diagram.ts"),
+    "@/lib/uml/print": await import("../src/lib/uml/print.ts"),
+    "@/lib/uml/theme": await import("../src/lib/uml/theme.ts"),
     "@/lib/db/prisma": { prisma: { user: { findUnique: async () => ({ name: "Owner" }) } } },
     "@/lib/server/image-jobs": { listImageJobs: async () => {
       jobsRead += 1;

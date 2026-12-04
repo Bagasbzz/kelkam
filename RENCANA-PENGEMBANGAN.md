@@ -1558,7 +1558,7 @@ baru tanpa slide demo). Tanpa panggilan API sungguhan.
 **Belum dikerjakan (perlu persetujuan):** P4 keandalan (buang `commit_deck` dari tools chat, dll.), P5 pesan error
 dan "Coba lagi", P6 uji animasi per preset di PowerPoint.
 
-## 36. Diagram (`/uml-builder`): audit, chat AI, dan keterbacaan saat dicetak (permintaan 2026-12-01; U1 DIKERJAKAN 2026-12-02, U3 dan U2 menyusul)
+## 36. Diagram (`/uml-builder`): audit, chat AI, dan keterbacaan saat dicetak (permintaan 2026-12-01; U1 DIKERJAKAN 2026-12-02, U3 DIKERJAKAN 2026-12-04, U2 menyusul)
 
 **Permintaan pemilik:**
 - AI pembuat diagram sering gagal dan notifikasinya tidak menjelaskan masalah yang sebenarnya.
@@ -1845,3 +1845,39 @@ satu diagram besar (melewati batas), satu gambar referensi, dan satu class diagr
 U1 belum di-merge/deploy; U3 dikerjakan di branch baru yang dipotong dari `fix/uml-u1-error-dan-batas`
 (U3 memakai `limits.ts` dari U1). Status permintaan awal pemilik: chat AI, input kode/ZIP/dokumen, rencana diagram
 dulu, dan banyak diagram sekaligus = U2 (belum); teks besar dan pemecahan gambar = U3 (belum masuk aplikasi).
+
+### 36.6 U3 dikerjakan (2026-12-04, branch `feat/uml-u3-aturan-cetak` dari branch U1, menunggu persetujuan merge)
+
+**1. Prototipe cetak masuk ke `src/lib/uml`** (digabung 3 arah dengan perubahan U1, tanpa membuang perbaikan U1)
+- Tema cetak (font besar, tata letak padat), penempat label/kardinalitas dan audit kerapian (`scene.ts`), cek ukuran
+  cetak dan pemecahan otomatis (`print.ts`), rute garis yang tidak menembus kotak, use case dua sisi, grid class/ERD.
+- Tipe node baru `connector` (konektor huruf A, B pada diagram terpecah) dan `ghost` (elemen dari bagian lain).
+- `specToDiagram` dipindah ke `spec-diagram.ts` (tanpa klien AI) agar aturan cetak bisa dipakai di browser;
+  `pipeline.ts` tetap mengekspornya.
+
+**2. Retasan prototipe dirapikan**
+- `setLaneWidth` (variabel global) dihapus: lebar lane kini `laneWidthFor(jumlah lane)` (total ±780 px, maks. 420),
+  dipakai sama oleh `specToDiagram` dan `autoLayoutDiagram`. `resolveLaneWidth` mengenali lebar lama 320 dan 420.
+- `auditBySvg` (peta global) dihapus: setiap bagian cetak membawa `{ svg, label, audit }`.
+
+**3. Dipakai di aplikasi**
+- DOCX Laporan: diagram yang teksnya < 10 pt (kotak) / < 9 pt (garis) di A4 dipecah menjadi beberapa gambar; penanda
+  gambar diganti satu per bagian dengan keterangan "(bagian n dari m)". Flowchart/activity dipotong di antara baris
+  (tata letak pengguna dipertahankan); jenis lain disusun ulang dari isinya bila perlu dipecah.
+- Ekspor PNG editor: memakai renderer laporan + aturan cetak (bingkai mencakup lane, garis, dan label; tanpa lebar
+  minimum 800 px; tidak lagi memotong tiap 2.000 px yang bisa membelah kotak). Diagram besar diunduh per bagian.
+- Editor: semua garis dirute sekaligus dengan `routeAll` (label tidak saling menimpa, sama dengan DOCX); konektor
+  digambar oval; elemen ghost bergaris putus.
+- Batas jumlah (`UML_LIMITS`) dinaikkan karena ada pemecahan otomatis: langkah 18 → 26, aktor 6 → 8, use case
+  10 → 16, pesan sequence 12 → 20, elemen 18 → 26, relasi 36 → 52. Peserta sequence (6) dan lane (5) tetap karena
+  masalahnya lebar gambar.
+
+**Tes:** `scripts/uml-print.test.ts` baru (15 contoh realistis: audit kerapian 0 masalah dan teks ≥ 10/9 pt kecuali
+sequence 6 peserta yang diberi catatan; flowchart sepanjang batas baru; diagram hasil edit; penanda DOCX per bagian).
+Tiga tes lama disesuaikan dengan sengaja (aktor boleh di dua sisi, kardinalitas dicek lewat `routeAll`, tinggi kotak
+dibulatkan). `npm test` 431/431 lulus, `tsc --noEmit` bersih, eslint hanya 3 error lama di `page.tsx`.
+
+**Belum dikerjakan / belum diuji:**
+- Belum dicoba di browser (perlu login): tampilan editor, unduh PNG, dan ekspor DOCX Laporan dengan diagram besar.
+- "Pratinjau cetak A4" di kanvas belum dibuat; gambar diagram di Presentasi masih satu gambar utuh (slide, bukan A4).
+- Rencana per modul oleh AI (sequence 4–5 peserta) ikut U2.

@@ -15,6 +15,7 @@ import { Zap, CheckCircle2, Square, HelpCircle, BrainCircuit, X, Upload, Loader2
 import { autoLayoutDiagram, validateDiagramData, inferDiagramTypeFromPrompt } from '@/lib/uml/diagram-guard';
 import { fitTerminators, lifelineWidth, nodeSizeFor, wrapTerminatorText } from '@/lib/uml/node-size';
 import { LANE_WIDTH, resolveLaneWidth, sequenceGap } from '@/lib/uml/theme';
+import { renderDiagramForPrint } from '@/lib/uml/print';
 import { authenticatedFetch } from "@/components/AuthProvider";
 import { advanceArtifact } from '@/lib/studio/engine';
 import { loadStudioWorkspace, saveStudioWorkspace } from '@/lib/studio/project-store';
@@ -1223,89 +1224,62 @@ export default function UMLBuilder() {
   }, []);
 
   const handleDownload = useCallback(() => {
-    const svg = document.getElementById('diagram-svg');
-    if (!svg || nodes.length === 0) {
+    if (nodes.length === 0) {
       showToast('Belum ada elemen untuk diekspor.');
       return;
     }
-    const padding = 40;
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    nodes.forEach(node => {
-      minX = Math.min(minX, node.x); minY = Math.min(minY, node.y);
-      maxX = Math.max(maxX, node.x + node.width); maxY = Math.max(maxY, node.y + node.height);
-    });
-    minX -= padding; minY -= padding; maxX += padding; maxY += padding;
-    let width = maxX - minX;
-    const height = maxY - minY;
-
-    // Enforce minimum width so that narrow top-down diagrams are aesthetically centered
-    const MIN_WIDTH = 800;
-    if (width < MIN_WIDTH) {
-      const extra = (MIN_WIDTH - width) / 2;
-      minX -= extra;
-      width = MIN_WIDTH;
-    }
-
-    const serializer = new XMLSerializer();
-    let source = serializer.serializeToString(svg);
-    const styleBlock = `<style>.diagram-svg{background:white;font-family:'Inter',sans-serif;}.node-shape{fill:white;stroke:#1e293b;stroke-width:1.5px;}.node-text{font-size:13px;font-weight:500;fill:#1e293b;}.connector-line{stroke:#334155;stroke-width:2.4px;fill:none;}rect[fill="url(#grid)"]{display:none;}</style>`;
-    source = source.replace('>', `>${styleBlock}`);
-    source = source.replace(/viewBox="[^"]+"/, `viewBox="${minX} ${minY} ${width} ${height}"`);
-    source = source.replace(/width="[^"]+"/, `width="${width}"`);
-    source = source.replace(/height="[^"]+"/, `height="${height}"`);
-    if (!source.match(/^<svg[^>]+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/)) {
-      source = source.replace(/^<svg/, '<svg xmlns="http://www.w3.org/2000/svg"');
-    }
-    const svgUrl = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(source);
-    
-    const downloadImage = new Image();
-    downloadImage.onload = () => {
-      const scale = 2;
-      const MAX_PART_HEIGHT = 2000; // Slice image if taller than 2000px CSS space
-      const numParts = Math.ceil(height / MAX_PART_HEIGHT);
-
-      for (let i = 0; i < numParts; i++) {
-        const partHeight = Math.min(MAX_PART_HEIGHT, height - i * MAX_PART_HEIGHT);
-        const canvas = document.createElement("canvas");
-        
-        canvas.width = width * scale; 
-        canvas.height = partHeight * scale;
-        
-        const context = canvas.getContext("2d");
-        if (context) {
-          context.fillStyle = "white";
-          context.fillRect(0, 0, canvas.width, canvas.height);
-          
-          context.drawImage(
-            downloadImage, 
-            0, 
-            -(i * MAX_PART_HEIGHT * scale), 
-            width * scale, 
-            height * scale
-          );
-          
-          const pngUrl = canvas.toDataURL("image/png");
-          const downloadLink = document.createElement("a");
-          downloadLink.href = pngUrl;
-          const partSuffix = numParts > 1 ? `-part${i + 1}` : '';
-          downloadLink.download = `diagram-${diagramType}-${new Date().toISOString().slice(0, 10)}${partSuffix}.png`;
-          document.body.appendChild(downloadLink);
-          downloadLink.click();
-          document.body.removeChild(downloadLink);
-        }
-      }
-      if (numParts > 1) {
-        showToast(`Diagram panjang disimpan otomatis menjadi ${numParts} bagian gambar.`);
-      } else {
-        showToast('Diagram berhasil diekspor sebagai PNG.');
-      }
-    };
-    downloadImage.onerror = () => {
+    // Ekspor memakai renderer laporan + aturan cetak (U3): bingkai mencakup lane, garis, dan label;
+    // diagram yang terlalu kecil saat dicetak dipecah di antara baris/kelompok, bukan dipotong tiap 2.000 px.
+    const lanes = diagramMeta.lanes.length
+      ? diagramMeta.lanes
+      : (Array.from(new Set(nodes.map((node) => node.lane).filter(Boolean))) as string[]);
+    const laneWidth = lanes.length ? resolveLaneWidth(nodes, lanes, diagramMeta.laneWidth) : undefined;
+    let parts: string[];
+    try {
+      parts = renderDiagramForPrint({ nodes, edges, lanes, laneWidth }, diagramType).parts.map((part) => part.svg);
+    } catch (error) {
+      console.error('Ekspor PNG gagal disusun:', error);
       showToast('Ekspor PNG gagal. Coba rapikan diagram lalu ulangi.');
-    };
-
-    downloadImage.src = svgUrl;
-  }, [nodes, diagramType, showToast]);
+      return;
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    const rasterize = (svg: string, index: number) => new Promise<void>((resolve, reject) => {
+      const viewBox = /viewBox="([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+)"/.exec(svg);
+      const width = Number(viewBox?.[3] ?? 800);
+      const height = Number(viewBox?.[4] ?? 600);
+      const image = new Image();
+      image.onload = () => {
+        const scale = 2;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.ceil(width * scale);
+        canvas.height = Math.ceil(height * scale);
+        const context = canvas.getContext('2d');
+        if (!context) { reject(new Error('canvas')); return; }
+        context.fillStyle = 'white';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        const link = document.createElement('a');
+        link.href = canvas.toDataURL('image/png');
+        link.download = `diagram-${diagramType}-${stamp}${parts.length > 1 ? `-bagian${index + 1}-dari${parts.length}` : ''}.png`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        resolve();
+      };
+      image.onerror = () => reject(new Error('image'));
+      image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    });
+    void (async () => {
+      try {
+        for (let i = 0; i < parts.length; i += 1) await rasterize(parts[i], i);
+        showToast(parts.length > 1
+          ? `Diagram terlalu besar untuk dicetak dalam satu gambar, disimpan menjadi ${parts.length} bagian.`
+          : 'Diagram berhasil diekspor sebagai PNG.');
+      } catch {
+        showToast('Ekspor PNG gagal. Coba rapikan diagram lalu ulangi.');
+      }
+    })();
+  }, [nodes, edges, diagramType, diagramMeta.lanes, diagramMeta.laneWidth, showToast]);
 
 
 

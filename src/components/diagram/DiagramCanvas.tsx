@@ -22,6 +22,7 @@ import Node from './Node';
 import Edge, { EdgeLabel } from './Edge';
 import { sequenceNodeOrder } from '@/lib/uml/sequence-shapes';
 import { orderStructureNodes } from '@/lib/uml/structure-shapes';
+import { routeAll } from '@/lib/uml/render-svg';
 
 interface DiagramCanvasProps {
   nodes: DiagramNode[];
@@ -116,7 +117,8 @@ const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
   const visibleLanes = lanes.length ? lanes : Array.from(new Set(nodes.map((node) => node.lane).filter(Boolean))) as string[];
   const laneWidth = resolveLaneWidth(nodes, visibleLanes, savedLaneWidth);
   const laneHeight = Math.max(canvasHeight - 80, 900, ...nodes.map((node) => node.y + node.height + 80));
-  const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  // Semua garis dirute sekaligus lalu label ditempatkan tanpa saling menimpa (sama dengan render-svg / DOCX).
+  const routed = useMemo(() => routeAll(nodes, edges), [nodes, edges]);
   const isBackground = (n: DiagramNode) => n.type === 'fragment' || n.type === 'lifeline' || n.type === 'activation' || nodes.some((child) => child.parentId === n.id);
   // Plafon font seragam: dihitung dari teks & ukuran saja (bukan posisi) → tidak
   // dihitung ulang saat drag.
@@ -383,14 +385,7 @@ const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
           {orderStructureNodes(sequenceNodeOrder(nodes)).filter(isBackground).map((node) => (
             <Node key={node.id} node={node} isSelected={node.id === selectedNodeId} isConnectSource={node.id === connectFromId} onClick={() => onNodeClick?.(node.id)} onDragStart={handleNodeDragStart} fontCap={fontCap} />
           ))}
-          {edges.map((edge) => {
-            const fromNode = nodeById.get(edge.fromId);
-            const toNode = nodeById.get(edge.toId);
-            if (fromNode && toNode) {
-              return <Edge key={edge.id} edge={edge} fromNode={fromNode} toNode={toNode} nodes={nodes} />;
-            }
-            return null;
-          })}
+          {routed.map((item) => item && <Edge key={item.edge.id} edge={item.edge} route={item.route} />)}
 
           {connectMode && rubberBand && (
             <line
@@ -419,13 +414,9 @@ const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
           ))}
 
           {/* Label edge di atas node (sama dengan render-svg) agar tidak tertutup bentuk. */}
-          {edges.map((edge) => {
-            const fromNode = nodeById.get(edge.fromId);
-            const toNode = nodeById.get(edge.toId);
-            return fromNode && toNode && (edge.label || edge.fromCardinality || edge.toCardinality)
-              ? <EdgeLabel key={`label-${edge.id}`} edge={edge} fromNode={fromNode} toNode={toNode} nodes={nodes} />
-              : null;
-          })}
+          {routed.map((item) => item && (item.route.label || item.route.cardinalities?.length)
+            ? <EdgeLabel key={`label-${item.edge.id}`} route={item.route} />
+            : null)}
         </g>
       </svg>
     </div>

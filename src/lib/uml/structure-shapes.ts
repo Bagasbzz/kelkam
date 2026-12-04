@@ -32,7 +32,7 @@ export function structuralShapes(node: DiagramNode, color = INK, strokeWidth = N
     const fold = 14;
     add("path", { d: `M ${x} ${y} H ${x + w - fold} L ${x + w} ${y + fold} V ${y + h} H ${x} Z M ${x + w - fold} ${y} V ${y + fold} H ${x + w}`, ...stroke, fill: "white" });
   } else {
-    add("rect", { x, y, width: w, height: h, rx: node.type === "state" ? 14 : 0, ...stroke, fill: "white" });
+    add("rect", { x, y, width: w, height: h, rx: node.type === "state" ? 14 : 0, ...stroke, fill: "white", ...(node.ghost ? { strokeDasharray: "7,5" } : {}) });
     if (node.type === "component") {
       add("rect", { x: x + w - 27, y: y + 9, width: 18, height: 25, ...stroke, fill: "white" });
       for (const dy of [13, 25]) add("rect", { x: x + w - 31, y: y + dy, width: 8, height: 5, ...stroke, fill: "white" });

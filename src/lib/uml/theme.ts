@@ -26,29 +26,29 @@ export const FIT_MIN_FONT = 13;
 /** Plafon seragam per diagram tidak pernah diturunkan di bawah angka ini. */
 export const UNIFORM_FLOOR = 16;
 /** Kepala lifeline sengaja sedikit lebih kecil (nama participant bold). */
-export const LIFELINE_MAX_FONT = 20;
+export const LIFELINE_MAX_FONT = 24;
 /**
  * Font yang DIJAMIN muat saat node dibuat (node-size.ts menghitung ukuran
  * minimal agar label muat di font ini). Auto-fit boleh naik sampai FIT_MAX_FONT.
  */
 export const NODE_TARGET_FONT = 24;
-export const LIFELINE_TARGET_FONT = 18;
+export const LIFELINE_TARGET_FONT = 22;
 
 /** Label di luar bentuk (actor, fork/join). */
-export const OUTSIDE_FONT = 17;
-export const OUTSIDE_LINE_HEIGHT = 21;
+export const OUTSIDE_FONT = 22;
+export const OUTSIDE_LINE_HEIGHT = 26;
 export const OUTSIDE_LABEL_GAP = 15;
 
 /** Label edge flowchart/activity/use case ("Ya", "Tidak", …). */
-export const EDGE_LABEL_FONT = 20;
+export const EDGE_LABEL_FONT = 22;
 /** Label pesan sequence (bold, boleh 2 baris). */
-export const SEQ_MESSAGE_FONT = 15;
+export const SEQ_MESSAGE_FONT = 20;
 export const EDGE_LABEL_LINE_RATIO = 1.2;
 export const EDGE_LABEL_PAD_X = 6;
 export const EDGE_LABEL_PAD_Y = 3;
 
 /** Judul lane (bold); turun sampai LANE_TITLE_MIN_FONT bila nama lane panjang. */
-export const LANE_TITLE_FONT = 22;
+export const LANE_TITLE_FONT = 24;
 export const LANE_TITLE_MIN_FONT = 13;
 
 // ---------------------------------------------------------------------------
@@ -68,8 +68,14 @@ export const LANE_TOP_Y = 24;
 export const LANE_HEADER_HEIGHT = 44;
 /** Jarak aman node ke garis lane. */
 export const LANE_PAD = 12;
-/** Lebar maksimum node di dalam lane. */
-export const LANE_NODE_MAX_WIDTH = LANE_WIDTH - LANE_PAD * 2;
+/** Lebar total semua lane (aturan cetak U3): ±780 px agar muat di lebar halaman A4. */
+export const LANES_TOTAL_WIDTH = 780;
+/** Lebar lane menurut jumlah lane (aturan cetak U3): sedikit lane → lebih lebar, maksimal 420. */
+export function laneWidthFor(laneCount: number): number {
+  return laneCount > 0 ? Math.min(LEGACY_LANE_WIDTH, Math.floor(LANES_TOTAL_WIDTH / laneCount)) : LANE_WIDTH;
+}
+/** Lebar maksimum node di dalam lane selebar `laneWidth`. */
+export const laneNodeMaxWidth = (laneWidth: number) => laneWidth - LANE_PAD * 2;
 
 // ---------------------------------------------------------------------------
 // Layout flowchart / activity
@@ -78,7 +84,7 @@ export const LANE_NODE_MAX_WIDTH = LANE_WIDTH - LANE_PAD * 2;
 /** Baris pertama node: tepat di bawah kepala lane + sedikit ruang. */
 export const FLOW_TOP_Y = LANE_TOP_Y + LANE_HEADER_HEIGHT + 22;
 /** Jarak vertikal antar layer (cukup untuk panah + label "Ya/Tidak"). */
-export const ROW_GAP = 36;
+export const ROW_GAP = 28;
 /** Jarak horizontal node se-layer dalam satu lane/kolom. */
 export const SIBLING_GAP = 22;
 /** Jarak vertikal node yang ditumpuk karena tidak muat berdampingan. */
@@ -86,18 +92,18 @@ export const STACK_GAP = 22;
 /** Geser ke bawah saat collision pass. */
 export const COLLISION_PUSH = 30;
 /** Lebar maksimum node aksi/keputusan (≤ lebar lane − 2×LANE_PAD). */
-export const NODE_MAX_WIDTH = 220;
+export const NODE_MAX_WIDTH = 280;
 /** Ukuran minimum node per bentuk. */
 export const NODE_MIN = {
-  rect: { width: 120, height: 48 },
+  rect: { width: 120, height: 44 },
   decision: { width: 132, height: 76 },
   terminator: { width: 96, height: 44 },
   usecase: { width: 140, height: 60 },
 } as const;
 /** Ruang napas di luar area teks wajib (px, total kiri+kanan / atas+bawah). */
-export const NODE_SLACK = { x: 12, y: 8 } as const;
+export const NODE_SLACK = { x: 12, y: 4 } as const;
 /** Jarak antar kolom cabang flowchart tanpa lane (≥ NODE_MAX_WIDTH + 16 agar tidak dianggap bertumpuk). */
-export const BRANCH_COLUMN = 240;
+export const BRANCH_COLUMN = 300;
 /** Pusat kolom tengah flowchart tanpa lane. */
 export const FLOW_CENTER_X = 400;
 
@@ -107,8 +113,8 @@ export const FLOW_CENTER_X = 400;
 
 export const USECASE_CENTER_X = 380;
 export const USECASE_TOP_Y = 110;
-export const USECASE_GAP = 28;
-export const USECASE_MAX_WIDTH = 260;
+export const USECASE_GAP = 22;
+export const USECASE_MAX_WIDTH = 250;
 export const ACTOR_LEFT_X = 90;
 export const ACTOR_RIGHT_X = 640;
 export const ACTOR_TOP_Y = 90;
@@ -125,14 +131,14 @@ export const SEQ_GAP_MIN = 150;
 export const SEQ_GAP_MAX = 170;
 export const SEQ_SPAN = 600;
 /** Jarak vertikal antar pesan. */
-export const SEQ_ROW_GAP = 54;
+export const SEQ_ROW_GAP = 62;
 /** Jarak kepala lifeline → pesan pertama (memberi ruang label 2 baris). */
-export const SEQ_FIRST_MESSAGE_OFFSET = 50;
+export const SEQ_FIRST_MESSAGE_OFFSET = 56;
 /** Sisa garis lifeline di bawah pesan terakhir. */
 export const SEQ_TAIL = 36;
 /** Lebar minimum kotak label pesan sebelum di-wrap. */
-export const SEQ_LABEL_MIN_WIDTH = 180;
-export const LIFELINE_HEADER_HEIGHT = 56;
+export const SEQ_LABEL_MIN_WIDTH = 200;
+export const LIFELINE_HEADER_HEIGHT = 64;
 export const LIFELINE_MIN_WIDTH = 104;
 
 /** Jarak antar pusat lifeline untuk `count` participant. */
@@ -165,19 +171,19 @@ export const ACTIVATION_NEST = 6;
 export const ACTIVATION_MIN_HEIGHT = 16;
 export const ACTIVATION_FILL = "#e2e8f0";
 /** Combined fragment (alt/opt/loop/…). */
-export const FRAGMENT_FONT = 14;
-export const FRAGMENT_TAG_HEIGHT = 22;
+export const FRAGMENT_FONT = 20;
+export const FRAGMENT_TAG_HEIGHT = 26;
 /** Ruang vertikal untuk tag + guard di atas pesan pertama fragment. */
-export const FRAGMENT_HEADER = 30;
+export const FRAGMENT_HEADER = 34;
 /** Ruang vertikal pemisah operand (else) + guard-nya. */
-export const FRAGMENT_GUARD_ROW = 24;
+export const FRAGMENT_GUARD_ROW = 28;
 export const FRAGMENT_BOTTOM = 12;
 /** Jarak tepi fragment dari pusat lifeline terluar; berkurang per tingkat bersarang. */
 export const FRAGMENT_PAD = 46;
 export const FRAGMENT_NEST_STEP = 10;
 export const FRAGMENT_DASH = "6,4";
 /** Note & ref (interaction use). */
-export const NOTE_FONT = 15;
+export const NOTE_FONT = 20;
 export const NOTE_MAX_TEXT_WIDTH = 210;
 export const NOTE_PAD_X = 10;
 export const NOTE_PAD_Y = 7;
@@ -247,6 +253,7 @@ interface LaneNodeLike {
 export function resolveLaneWidth(nodes: LaneNodeLike[], lanes: string[], explicit?: number): number {
   if (typeof explicit === "number" && Number.isFinite(explicit) && explicit >= 80 && explicit <= 2000) return explicit;
   if (!lanes.length) return LANE_WIDTH;
+  const current = laneWidthFor(lanes.length);
   const score = (width: number) => {
     let centered = 0;
     let contained = 0;
@@ -261,5 +268,19 @@ export function resolveLaneWidth(nodes: LaneNodeLike[], lanes: string[], explici
     }
     return centered * 1000 + contained;
   };
-  return score(LEGACY_LANE_WIDTH) > score(LANE_WIDTH) ? LEGACY_LANE_WIDTH : LANE_WIDTH;
+  // Kandidat: lebar sekarang (menurut jumlah lane), lebar tetap 320 (sebelum U3), dan 420 (diagram lama).
+  return [current, LANE_WIDTH, LEGACY_LANE_WIDTH].reduce((best, width) => (score(width) > score(best) ? width : best));
 }
+
+// ---------------------------------------------------------------------------
+// Aturan cetak (prototipe)
+// ---------------------------------------------------------------------------
+
+/** Area gambar A4 Laporan (margin 4-4-3-3 cm) dalam px @96 dpi; sama dengan markdown-docx-exporter. */
+export const PRINT_PAGE_W = 529;
+export const PRINT_PAGE_H = 618;
+/** Ukuran minimum teks saat dicetak. */
+export const PRINT_MIN_BOX_PT = 10;
+export const PRINT_MIN_LINE_PT = 9;
+/** Word memperbesar gambar kecil sampai 2x (PNG dirasterisasi 2x). */
+export const PRINT_MAX_UPSCALE = 2;
