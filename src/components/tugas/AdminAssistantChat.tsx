@@ -27,6 +27,7 @@ import {
   type AssistantAttachment,
   type AssistantSessionSummary,
 } from "@/lib/client/tugas-api";
+import { LONG_TEXT_CHARS, splitLongMessage, textAttachment } from "@/lib/client/report-attachments";
 
 interface ChatMsg {
   id: string;
@@ -203,9 +204,20 @@ export default function AdminAssistantChat({ courseId, initialPrompt }: { course
   }
 
   async function send(text: string, answerTo?: string) {
-    const message = text.trim();
-    if (!message || busy || uploading) return;
-    const attached = files;
+    const raw = text.trim();
+    if (!raw || busy || uploading) return;
+    // Teks sangat panjang dikirim sebagai lampiran .txt (seperti ChatGPT/Claude), bukan ditolak.
+    const long = splitLongMessage(raw, files.filter((f) => f.name.startsWith("Teks tempel")).length + 1);
+    const message = long.message;
+    let attached = files;
+    if (long.file) {
+      setUploading(true);
+      try {
+        const r = await uploadAdminFile(long.file);
+        attached = [...files, { fileId: r.fileId, name: long.file.name, size: long.file.size, isImage: false }];
+      } catch (err) { setError(getErrorMessage(err, "Gagal mengunggah teks panjang.")); return; }
+      finally { setUploading(false); }
+    }
     setInput("");
     setFiles([]);
     const shown = attached.length ? `${message}\n\n[Lampiran: ${attached.map((f) => f.name).join(", ")}]` : message;
@@ -378,7 +390,9 @@ export default function AdminAssistantChat({ courseId, initialPrompt }: { course
           }}
           onPaste={(e) => {
             const items = Array.from(e.clipboardData?.files ?? []);
-            if (items.length) { e.preventDefault(); const dt = new DataTransfer(); items.forEach((f) => dt.items.add(f)); void addFiles(dt.files); }
+            if (items.length) { e.preventDefault(); const dt = new DataTransfer(); items.forEach((f) => dt.items.add(f)); void addFiles(dt.files); return; }
+            const pasted = e.clipboardData?.getData("text/plain") ?? "";
+            if (pasted.length > LONG_TEXT_CHARS) { e.preventDefault(); const dt = new DataTransfer(); dt.items.add(textAttachment(pasted, files.filter((f) => f.name.startsWith("Teks tempel")).length + 1)); void addFiles(dt.files); }
           }}
         >
           {files.length > 0 && (
@@ -415,7 +429,6 @@ export default function AdminAssistantChat({ courseId, initialPrompt }: { course
             <textarea
               className="min-h-[44px] flex-1 resize-y rounded-xl border border-slate-300 p-2 text-sm text-slate-900"
               rows={2}
-              maxLength={6000}
               placeholder={pendingQuestion ? "Jawab pertanyaan asisten..." : "Contoh: nilai semua pengumpulan pertemuan 3 sesuai rubrik terlampir"}
               value={input}
               onChange={(e) => setInput(e.target.value)}

@@ -1556,3 +1556,18 @@ baru tanpa slide demo). Tanpa panggilan API sungguhan.
 
 **Belum dikerjakan (perlu persetujuan):** P4 keandalan (buang `commit_deck` dari tools chat, dll.), P5 pesan error
 dan "Coba lagi", P6 uji animasi per preset di PowerPoint.
+
+## 37. Chat: teks panjang menjadi lampiran .txt (permintaan pemilik 2026-12-04, DIKERJAKAN, branch `fix/chat-teks-panjang`)
+
+Masalah: chat Laporan menolak pesan panjang ("Pesan terlalu panjang", batas server 8.000 karakter); Presentasi memotong
+diam-diam di 4.000; Tugas dibatasi 6.000. Pemilik meminta perilaku seperti ChatGPT/Claude: tanpa batas kirim.
+
+Keputusan K37: teks lebih dari 4.000 karakter tidak ditolak. Saat ditempel, teks langsung menjadi lampiran
+"Teks tempel n (x karakter).txt"; saat diketik lalu dikirim, isi pesan dipindah ke lampiran .txt dan pesan chat
+diganti kalimat pendek yang meminta AI membaca lampiran. Lampiran dibaca AI lewat jalur bahan yang sudah ada
+(`/api/context/extract` + bahan sesi, atau unggah file Tugas). Batas server tidak diubah.
+
+Berkas: `src/lib/client/report-attachments.ts` (`LONG_TEXT_CHARS`, `textAttachment`, `splitLongMessage`),
+`src/app/dashboard/page.tsx` (Laporan), `src/components/presentation/PresentationChat.tsx` (batas `maxLength`
+dibuang), `src/components/tugas/AdminAssistantChat.tsx` (batas `maxLength` dibuang). Batas ukuran file lampiran
+tetap berlaku. Belum diuji di browser (perlu login).

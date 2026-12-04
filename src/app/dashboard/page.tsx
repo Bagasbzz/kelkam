@@ -29,7 +29,7 @@ import type { VerifiedSource } from "@/lib/references/find-sources";
 import { SOURCE_KIND_DESCRIPTION, SOURCE_KIND_LABEL, SOURCE_KINDS, sourceKindOf, type SourceKind } from "@/lib/references/source-kind";
 import type { ReportBrief, ReportPlan } from "@/lib/server/laporan/assistant";
 import { DOCX_PRESETS } from "@/utils/markdown-docx-exporter";
-import { attachmentError, clipboardFiles, MAX_CHAT_ATTACHMENTS } from "@/lib/client/report-attachments";
+import { attachmentError, clipboardFiles, LONG_TEXT_CHARS, MAX_CHAT_ATTACHMENTS, splitLongMessage, textAttachment } from "@/lib/client/report-attachments";
 import { isDiagramType } from "@/lib/types/diagram";
 
 /** Format bahan Laporan: dokumen, spreadsheet, arsip, teks/kode, dan gambar (dibaca AI vision). */
@@ -337,7 +337,11 @@ export default function LaporanPage() {
 
   const send = async (text?: string) => {
     const attachments = [...pendingRef.current];
-    const message = (text ?? input).trim() || (attachments.length ? "Tolong baca dan analisis bahan yang saya lampirkan." : "");
+    const typed = (text ?? input).trim();
+    // Pesan yang sangat panjang dikirim sebagai lampiran .txt, bukan ditolak.
+    const long = splitLongMessage(typed, attachments.filter((a) => a.file.name.startsWith("Teks tempel")).length + 1);
+    if (long.file) attachments.push({ id: crypto.randomUUID(), file: long.file, preview: null });
+    const message = long.message || (attachments.length ? "Tolong baca dan analisis bahan yang saya lampirkan." : "");
     if (!message || !activeId || sending || sendLockRef.current) return;
     const sessionId = activeId;
     const controller = new AbortController();
@@ -363,7 +367,7 @@ export default function LaporanPage() {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message, deep }),
       }));
     } catch (e) {
-      if (!controller.signal.aborted) { setError(getErrorMessage(e)); setInput((current) => current || message); }
+      if (!controller.signal.aborted) { setError(getErrorMessage(e)); setInput((current) => current || typed); }
     } finally {
       if (uploadAbortRef.current === controller) {
         sendLockRef.current = false;
@@ -937,7 +941,7 @@ export default function LaporanPage() {
                   <label className="ml-auto inline-flex min-h-10 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap pl-1 text-sm text-slate-500"><input type="checkbox" className="h-4 w-4" checked={deep} onChange={(e) => setDeep(e.target.checked)} /> Model teliti</label>
                 </div>
               )}
-              <form data-tour="lap-chat" onSubmit={(e) => { e.preventDefault(); send(); }} onPaste={(e) => { const files = clipboardFiles(e.clipboardData); if (files.length) { e.preventDefault(); stageAttachments(files); } }} className="rounded-2xl border border-slate-300 bg-white p-2 shadow-sm focus-within:border-slate-500">
+              <form data-tour="lap-chat" onSubmit={(e) => { e.preventDefault(); send(); }} onPaste={(e) => { const files = clipboardFiles(e.clipboardData); if (files.length) { e.preventDefault(); stageAttachments(files); return; } const pasted = e.clipboardData.getData("text/plain"); if (pasted.length > LONG_TEXT_CHARS) { e.preventDefault(); stageAttachments([textAttachment(pasted, pendingRef.current.filter((a) => a.file.name.startsWith("Teks tempel")).length + 1)]); } }} className="rounded-2xl border border-slate-300 bg-white p-2 shadow-sm focus-within:border-slate-500">
                 {pendingAttachments.length > 0 && <div className="mb-2 border-b border-slate-100 pb-2">
                   <div className="flex max-h-44 gap-2 overflow-x-auto p-1" aria-label="Lampiran belum dikirim">
                     {pendingAttachments.map((attachment) => <div key={attachment.id} className="relative w-28 shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-2">
