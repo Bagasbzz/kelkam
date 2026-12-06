@@ -12,10 +12,16 @@
  */
 import type { DiagramEdge, DiagramNode } from "@/lib/types/diagram";
 import {
+  CARDINALITY_CIRCLE_R,
+  CARDINALITY_FOOT_REACH,
+  CARDINALITY_FOOT_SPREAD,
+  CARDINALITY_GAP,
+  CARDINALITY_TICK,
   EDGE_LABEL_FONT,
   EDGE_LABEL_LINE_RATIO,
   EDGE_LABEL_PAD_X,
   EDGE_LABEL_PAD_Y,
+  EDGE_STROKE,
   FIT_MIN_FONT,
   GRID_STEP,
   LOOP_OFFSET,
@@ -28,10 +34,70 @@ import {
 } from "./theme";
 import { measureText, wrapLabel } from "./text-fit";
 import { messageKind } from "./sequence";
+import type { SvgPrimitive } from "./sequence-shapes";
 
 export interface Point {
   x: number;
   y: number;
+}
+
+export type CardinalityKind = "one" | "zero-one" | "one-many" | "zero-many" | "text";
+
+/**
+ * Notasi kardinalitas umum ("1", "0..1", "1..*", "0..*", dan varian lazimnya) → simbol crow's-foot.
+ * Nilai bebas lain (input manual di editor) tidak dipaksakan ke simbol yang mungkin salah arti;
+ * tetap dirender sebagai teks seperti sebelumnya ("text", jaring pengaman).
+ */
+export function cardinalityKind(value: string): CardinalityKind {
+  const v = value.replace(/\s+/g, "").toLowerCase();
+  if (v === "1") return "one";
+  if (v === "0..1") return "zero-one";
+  if (v === "1..*" || v === "1..n" || v === "many") return "one-many";
+  if (v === "0..*" || v === "0..n" || v === "*") return "zero-many";
+  return "text";
+}
+
+export interface CardinalityMark {
+  kind: CardinalityKind;
+  text: string;
+  /** Titik di tepi kotak entitas (awal garis). */
+  x: number;
+  y: number;
+  /** Vektor satuan sepanjang garis, menjauhi entitas (arah simbol digambar). */
+  ux: number;
+  uy: number;
+}
+
+/**
+ * Bentuk SVG simbol crow's-foot untuk satu kardinalitas (kind selain "text"; dipakai bersama oleh
+ * Edge.tsx dan render-svg.ts, sama seperti sequenceShapes/structuralShapes). Simbol maksimum (bar
+ * "satu" atau garpu "banyak") di ujung garis (along=0); simbol minimum (bar "wajib" atau lingkaran
+ * "opsional") sedikit lebih jauh dari entitas (along=CARDINALITY_GAP).
+ */
+export function cardinalityShapes(c: CardinalityMark, color = EDGE_STROKE, strokeWidth = 2): SvgPrimitive[] {
+  if (c.kind === "text") return [];
+  const { x, y, ux, uy } = c;
+  const nx = -uy, ny = ux;
+  const shapes: SvgPrimitive[] = [];
+  const stroke = { stroke: color, strokeWidth };
+  const bar = (along: number) => {
+    const cx = x + ux * along, cy = y + uy * along;
+    shapes.push({ tag: "line", attrs: { x1: cx + nx * CARDINALITY_TICK, y1: cy + ny * CARDINALITY_TICK, x2: cx - nx * CARDINALITY_TICK, y2: cy - ny * CARDINALITY_TICK, ...stroke } });
+  };
+  const circle = (along: number) => {
+    shapes.push({ tag: "circle", attrs: { cx: x + ux * along, cy: y + uy * along, r: CARDINALITY_CIRCLE_R, fill: "white", ...stroke } });
+  };
+  const foot = () => {
+    const farX = x + ux * CARDINALITY_FOOT_REACH, farY = y + uy * CARDINALITY_FOOT_REACH;
+    for (const side of [-1, 0, 1]) {
+      shapes.push({ tag: "line", attrs: { x1: x, y1: y, x2: farX + nx * CARDINALITY_FOOT_SPREAD * side, y2: farY + ny * CARDINALITY_FOOT_SPREAD * side, ...stroke } });
+    }
+  };
+  if (c.kind === "one") { bar(0); bar(CARDINALITY_GAP); }
+  else if (c.kind === "zero-one") { bar(0); circle(CARDINALITY_GAP); }
+  else if (c.kind === "one-many") { foot(); bar(CARDINALITY_GAP); }
+  else { foot(); circle(CARDINALITY_GAP); }
+  return shapes;
 }
 
 export interface EdgeLabelLayout {
@@ -58,7 +124,7 @@ export interface EdgeRoute {
   marker: "solid" | "open";
   startMarker?: "aggregation" | "composition";
   endMarker?: "inheritance" | "none";
-  cardinalities?: { text: string; x: number; y: number }[];
+  cardinalities?: CardinalityMark[];
 }
 
 export const snap = (value: number) => Math.round(value / GRID_STEP) * GRID_STEP;
@@ -85,7 +151,11 @@ function boxFor(lines: string[], fontSize: number, bold: boolean): EdgeLabelLayo
 export function layoutPlainLabel(label: string, maxWidth = MAX_PLAIN_LABEL_WIDTH): EdgeLabelLayout | null {
   const clean = label.replace(/\s+/g, " ").trim();
   if (!clean) return null;
-  const lines = wrapLabel(clean, maxWidth - EDGE_LABEL_PAD_X * 2, EDGE_LABEL_FONT, false);
+  // Lebar target tidak pernah lebih sempit dari kata terpanjangnya: di bawah itu wrapLabel
+  // terpaksa memotong kata per huruf (tidak terbaca), bukan membungkus per kata.
+  const widestWord = Math.max(...clean.split(" ").map((w) => measureText(w, EDGE_LABEL_FONT)));
+  const effectiveWidth = Math.max(maxWidth, widestWord + EDGE_LABEL_PAD_X * 2);
+  const lines = wrapLabel(clean, effectiveWidth - EDGE_LABEL_PAD_X * 2, EDGE_LABEL_FONT, false);
   return boxFor(lines, EDGE_LABEL_FONT, false);
 }
 
@@ -386,11 +456,11 @@ export function routeEdge(edge: DiagramEdge, from: DiagramNode, to: DiagramNode,
     }
     if (from.id === to.id) { labelStart = points[1]; labelEnd = points[2]; }
     const verticalLabel = labelStart.x === labelEnd.x;
-    const cardinality = (value: string | undefined, start: boolean) => {
+    const cardinality = (value: string | undefined, start: boolean): CardinalityMark[] => {
       if (!value) return [];
       const p = start ? a : b, next = start ? points[1] : points[points.length - 2];
       const length = Math.hypot(next.x - p.x, next.y - p.y) || 1;
-      return [{ text: value, x: p.x + (next.x - p.x) / length * 32 + (Math.abs(next.x - p.x) < 1 ? 22 : 0), y: p.y + (next.y - p.y) / length * 32 - (Math.abs(next.x - p.x) < 1 ? 0 : 14) }];
+      return [{ kind: cardinalityKind(value), text: value, x: p.x, y: p.y, ux: (next.x - p.x) / length, uy: (next.y - p.y) / length }];
     };
     return {
       points, path: toPath(points),

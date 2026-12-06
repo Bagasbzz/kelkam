@@ -8,19 +8,28 @@
  *  - Audit menghitung semua pelanggaran kerapian supaya tiap contoh bisa dibuktikan bersih.
  */
 import type { DiagramEdge, DiagramNode } from "@/lib/types/diagram";
-import type { EdgeLabelLayout, EdgeRoute, PlacedLabel, Point } from "./edge-route";
+import type { CardinalityMark, EdgeLabelLayout, EdgeRoute, PlacedLabel, Point } from "./edge-route";
 import { layoutPlainLabel } from "./edge-route";
 import { measureText } from "./text-fit";
+import { CARDINALITY_SPAN, CARDINALITY_SPREAD } from "./theme";
 
 export interface Box { x: number; y: number; w: number; h: number }
-export interface PlacedCard { text: string; x: number; y: number }
+export type PlacedCard = CardinalityMark;
 export interface SceneEdge { edge: DiagramEdge; route: EdgeRoute; from: DiagramNode; to: DiagramNode }
 
 const CARD_FONT = 20;
+/** Kotak tabrakan kardinalitas: teks (lebar sesuai isi) atau jejak simbol crow's-foot sepanjang garis. */
 export const cardBox = (c: PlacedCard): Box => {
-  const w = measureText(c.text, CARD_FONT) + 8;
-  // Teks kardinalitas memakai baseline biasa: y = garis dasar.
-  return { x: c.x - w / 2, y: c.y - CARD_FONT, w, h: CARD_FONT + 6 };
+  if (c.kind === "text") {
+    const w = measureText(c.text, CARD_FONT) + 8;
+    // Teks kardinalitas memakai baseline biasa: y = garis dasar.
+    return { x: c.x - w / 2, y: c.y - CARD_FONT, w, h: CARD_FONT + 6 };
+  }
+  const farX = c.x + c.ux * CARDINALITY_SPAN, farY = c.y + c.uy * CARDINALITY_SPAN;
+  if (Math.abs(c.ux) >= Math.abs(c.uy)) {
+    return { x: Math.min(c.x, farX), y: c.y - CARDINALITY_SPREAD / 2, w: CARDINALITY_SPAN, h: CARDINALITY_SPREAD };
+  }
+  return { x: c.x - CARDINALITY_SPREAD / 2, y: Math.min(c.y, farY), w: CARDINALITY_SPREAD, h: CARDINALITY_SPAN };
 };
 export const labelBox = (l: PlacedLabel): Box => ({ x: l.x - l.width / 2, y: l.y - l.height / 2, w: l.width, h: l.height });
 
@@ -66,8 +75,8 @@ function segments(points: Point[]): [Point, Point][] {
 }
 
 /** Kotak mata panah / belah ketupat di ujung garis: label dan kardinalitas tidak boleh menimpanya. */
-export function markerBoxes(scene: SceneEdge[]): Box[] {
-  const out: Box[] = [];
+export function markerBoxes(scene: SceneEdge[]): { box: Box; edgeId: string }[] {
+  const out: { box: Box; edgeId: string }[] = [];
   for (const s of scene) {
     const pts = s.route.points;
     if (pts.length < 2 || s.from.type === "lifeline") continue;
@@ -76,8 +85,8 @@ export function markerBoxes(scene: SceneEdge[]): Box[] {
       const cx = p.x + ((q.x - p.x) / len) * (size / 2), cy = p.y + ((q.y - p.y) / len) * (size / 2);
       return { x: cx - size / 2 - 2, y: cy - size / 2 - 2, w: size + 4, h: size + 4 };
     };
-    if (s.route.startMarker) out.push(box(pts[0], pts[1], 16));
-    if (s.route.endMarker !== "none") out.push(box(pts[pts.length - 1], pts[pts.length - 2], 14));
+    if (s.route.startMarker) out.push({ box: box(pts[0], pts[1], 16), edgeId: s.edge.id });
+    if (s.route.endMarker !== "none") out.push({ box: box(pts[pts.length - 1], pts[pts.length - 2], 14), edgeId: s.edge.id });
   }
   return out;
 }
@@ -90,11 +99,12 @@ export function placeAnnotations(scene: SceneEdge[], nodes: DiagramNode[]): void
   const blockers = nodes.filter((n) => !["lifeline", "fragment", "activation"].includes(n.type));
   const allSegments = scene.map((s) => ({ edge: s.edge.id, segs: segments(s.route.points) }));
   const markers = markerBoxes(scene);
-  /** Skor tetap (tanpa label lain): menimpa bentuk, menutup garis lain, menutup garis sendiri. */
-  const baseScore = (b: Box, own: string, ownSegs: [Point, Point][]) => {
+  /** Skor tetap (tanpa label lain): menimpa bentuk, menutup garis lain, menutup garis sendiri.
+   *  `skipNodeId`: entitas tempat simbol kardinalitas menempel (sengaja bersentuhan, bukan tabrakan). */
+  const baseScore = (b: Box, own: string, ownSegs: [Point, Point][], skipNodeId?: string) => {
     let s = 0;
-    for (const n of blockers) if (boxHitsNode(b, n)) s += 10_000;
-    for (const m of markers) if (boxesOverlap(b, m, 1)) s += 10_000;
+    for (const n of blockers) { if (n.id === skipNodeId) continue; if (boxHitsNode(b, n)) s += 10_000; }
+    for (const m of markers) { if (m.edgeId === own) continue; if (boxesOverlap(b, m.box, 1)) s += 10_000; }
     for (const other of allSegments) {
       if (other.edge === own) continue;
       for (const [p, q] of other.segs) if (segmentHitsBox(p, q, b, 1)) s += 600;
@@ -120,18 +130,32 @@ export function placeAnnotations(scene: SceneEdge[], nodes: DiagramNode[]): void
       const q = atStart ? pts[1] : pts[pts.length - 2];
       const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
       const ux = (q.x - p.x) / len, uy = (q.y - p.y) / len;
-      const w = measureText(c.text, CARD_FONT) + 8, h = CARD_FONT + 6;
       const cands: Item["cands"] = [];
-      for (const along of [22, 32, 44, 58, 74, 92]) {
-        if (along > len - 8 && along > 22) continue;
-        for (const side of [1, -1]) {
-          for (const extra of [0, 10]) {
-            const nx = -uy * side, ny = ux * side;
-            const cx = p.x + ux * along + nx * (Math.abs(nx) > 0.5 ? w / 2 + 5 + extra : 0);
-            const cy = p.y + uy * along + ny * (Math.abs(ny) > 0.5 ? h / 2 + 3 + extra : 0);
-            const box = { x: cx - w / 2, y: cy - h / 2, w, h };
-            cands.push({ box, base: baseScore(box, s.edge.id, own) + along * 0.4 + extra, apply: () => { result[idx] = { text: c.text, x: box.x + box.w / 2, y: box.y + CARD_FONT }; route.cardinalities = result; } });
+      if (c.kind === "text") {
+        const w = measureText(c.text, CARD_FONT) + 8, h = CARD_FONT + 6;
+        for (const along of [22, 32, 44, 58, 74, 92]) {
+          if (along > len - 8 && along > 22) continue;
+          for (const side of [1, -1]) {
+            for (const extra of [0, 10]) {
+              const nx = -uy * side, ny = ux * side;
+              const cx = p.x + ux * along + nx * (Math.abs(nx) > 0.5 ? w / 2 + 5 + extra : 0);
+              const cy = p.y + uy * along + ny * (Math.abs(ny) > 0.5 ? h / 2 + 3 + extra : 0);
+              const box = { x: cx - w / 2, y: cy - h / 2, w, h };
+              cands.push({ box, base: baseScore(box, s.edge.id, own) + along * 0.4 + extra, apply: () => { result[idx] = { ...c, x: box.x + box.w / 2, y: box.y + CARD_FONT }; route.cardinalities = result; } });
+            }
           }
+        }
+      } else {
+        // Simbol crow's-foot harus tetap DI ATAS garis (notasi standar): tidak digeser menyamping,
+        // hanya jarak dari entitas yang dicoba beberapa kandidat untuk menghindari tumpang tindih.
+        // Entitas tempat simbol menempel (atStart → s.from, selain itu → s.to) dikecualikan dari
+        // pemeriksaan tabrakan: bersentuhan dengannya memang disengaja (bagian dari notasi).
+        const ownNodeId = atStart ? s.from.id : s.to.id;
+        for (const start of [0, 10, 20, 32, 46]) {
+          if (start > 0 && start > len) continue;
+          const bx = p.x + ux * start, by = p.y + uy * start;
+          const box = cardBox({ ...c, x: bx, y: by, ux, uy });
+          cands.push({ box, base: baseScore(box, s.edge.id, own, ownNodeId) + start * 0.4, apply: () => { result[idx] = { ...c, x: bx, y: by, ux, uy }; route.cardinalities = result; } });
         }
       }
       items.push({ cands });
@@ -162,11 +186,19 @@ export function placeAnnotations(scene: SceneEdge[], nodes: DiagramNode[]): void
       const w = v.width, h = v.height;
       segs.forEach(([p, q], si) => {
         const vertical = p.x === q.x;
-        (decision ? [0.15, 0.35, 0.6] : [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9]).forEach((t, ti) => {
+        // t di luar [0,1] (sedikit melewati ujung garis): jaring pengaman saat label lebih lebar
+        // dari garisnya sendiri (kata tunggal panjang di garis pendek ERD/class padat) dan posisi
+        // di antara kedua ujung selalu bentrok dengan garis lain yang melintas di tengah.
+        (decision ? [0.15, 0.35, 0.6] : [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9, -0.2, 1.2]).forEach((t, ti) => {
           const mx = p.x + (q.x - p.x) * t, my = p.y + (q.y - p.y) * t;
           const rank = vi * 40 + si * 10 + ti * 2;
-          if (vertical) raw.push({ box: { x: mx + 6, y: my - h / 2, w, h }, layout: v, rank }, { box: { x: mx - 6 - w, y: my - h / 2, w, h }, layout: v, rank: rank + 1 });
-          else raw.push({ box: { x: mx - w / 2, y: my - h - 4, w, h }, layout: v, rank }, { box: { x: mx - w / 2, y: my + 4, w, h }, layout: v, rank: rank + 1 });
+          // Jarak tegak lurus tambahan (selain yang dekat garis): jaring pengaman untuk ERD/class padat
+          // di mana banyak label berebut ruang dekat garis yang sama; hanya dipakai bila kandidat dekat
+          // garis semuanya bentrok (skor dasarnya lebih tinggi lewat `extra`, jadi tidak jadi pilihan utama).
+          for (const extra of [0, 18, 36, 60, 84]) {
+            if (vertical) raw.push({ box: { x: mx + 6 + extra, y: my - h / 2, w, h }, layout: v, rank: rank + extra }, { box: { x: mx - 6 - w - extra, y: my - h / 2, w, h }, layout: v, rank: rank + 1 + extra });
+            else raw.push({ box: { x: mx - w / 2, y: my - h - 4 - extra, w, h }, layout: v, rank: rank + extra }, { box: { x: mx - w / 2, y: my + 4 + extra, w, h }, layout: v, rank: rank + 1 + extra });
+          }
         });
       });
     });
@@ -278,15 +310,20 @@ export function auditScene(scene: SceneEdge[], nodes: DiagramNode[]): AuditIssue
     if (hit && !shareEnd) issues.push({ kind: "garis-berimpit", detail: `${name(scene[i].from)}→${name(scene[i].to)} dengan ${name(scene[j].from)}→${name(scene[j].to)}` });
   }
   // 4. Label/kardinalitas menimpa bentuk, label lain, atau garis lain.
-  const annotations: { box: Box; owner: string; text: string }[] = [];
+  // Simbol kardinalitas (bukan "text") sengaja bersentuhan dengan entitas tempatnya menempel
+  // (`ownNode`); itu bukan tabrakan, jadi dikecualikan dari pemeriksaan "menimpa kotak" untuk node itu saja.
+  const annotations: { box: Box; owner: string; text: string; ownNode?: string }[] = [];
   for (const s of scene) {
     if (s.route.label) annotations.push({ box: labelBox(s.route.label), owner: s.edge.id, text: s.route.label.lines.join(" ") });
-    s.route.cardinalities?.forEach((c) => annotations.push({ box: cardBox(c), owner: s.edge.id, text: c.text }));
+    s.route.cardinalities?.forEach((c, idx) => {
+      const atStart = idx === 0 && Boolean(s.edge.fromCardinality);
+      annotations.push({ box: cardBox(c), owner: s.edge.id, text: c.text, ownNode: c.kind === "text" ? undefined : (atStart ? s.from.id : s.to.id) });
+    });
   }
   const markers = markerBoxes(scene);
   annotations.forEach((a, i) => {
-    for (const n of solid) if (boxHitsNode(a.box, n, 1)) issues.push({ kind: "label-menimpa-kotak", detail: `"${a.text}" menimpa ${name(n)}` });
-    if (markers.some((m) => boxesOverlap(a.box, m, 0))) issues.push({ kind: "label-menimpa-panah", detail: `"${a.text}" menimpa mata panah/belah ketupat` });
+    for (const n of solid) { if (n.id === a.ownNode) continue; if (boxHitsNode(a.box, n, 1)) issues.push({ kind: "label-menimpa-kotak", detail: `"${a.text}" menimpa ${name(n)}` }); }
+    if (markers.some((m) => m.edgeId !== a.owner && boxesOverlap(a.box, m.box, 0))) issues.push({ kind: "label-menimpa-panah", detail: `"${a.text}" menimpa mata panah/belah ketupat` });
     for (let j = i + 1; j < annotations.length; j += 1) if (boxesOverlap(a.box, annotations[j].box, 0)) issues.push({ kind: "label-menimpa-label", detail: `"${a.text}" dan "${annotations[j].text}"` });
     for (const s of scene) {
       if (s.edge.id === a.owner || s.from.type === "lifeline") continue;

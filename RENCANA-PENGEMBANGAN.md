@@ -1935,3 +1935,108 @@ Berkas: `src/lib/client/report-attachments.ts` (`LONG_TEXT_CHARS`, `textAttachme
 `src/app/dashboard/page.tsx` (Laporan), `src/components/presentation/PresentationChat.tsx` (batas `maxLength`
 dibuang), `src/components/tugas/AdminAssistantChat.tsx` (batas `maxLength` dibuang). Batas ukuran file lampiran
 tetap berlaku. Belum diuji di browser (perlu login).
+
+## 38. UML Builder: keluhan kerapian editor (laporan pemilik 2026-12-06, screenshot ERD/Activity/Sequence/State, DIKERJAKAN)
+
+Pemilik melaporkan 4 screenshot dari editor UML Builder (bukan hasil AI; label/garis dipakai bersama editor dan
+cetak lewat `edge-route.ts`/`scene.ts`/`render-svg.ts`):
+1. ERD padat (10 diagram, banyak relasi): label relasi ("memiliki", "mengajukan", dst.) dan angka kardinalitas
+   saling menimpa di beberapa titik.
+2. Activity diagram: elemen terlihat terpotong di tepi kanvas saat digulir, dan satu garis balik (loop) merute ke
+   luar lewat sisi kiri semua kotak.
+3. Panel "Properti Elemen" (mis. memilih participant Sequence) tidak punya tombol tutup; harus Escape atau klik
+   area kanvas kosong untuk kembali, tidak jelas bagi pengguna.
+4. State diagram: label guard panjang ("selesaikan proyek [...]") pecah per-huruf jadi kolom sangat sempit; dan
+   permintaan agar label garis tidak pakai kotak latar putih, cukup teks tebal yang jelas.
+
+**Dikerjakan (kode, lolos tsc + lint + `uml-quality`/`uml-print`/`uml-structure`):**
+- `src/lib/uml/edge-route.ts` (`layoutPlainLabel`): lebar label tidak pernah dipaksa lebih sempit dari kata
+  terpanjangnya. Sebelumnya algoritma penghindar tumpang tindih (`scene.ts`) mencoba varian lebar sempit (90/120 px)
+  untuk mencari posisi kosong; pada label panjang (guard state) ini memaksa kata dipotong per huruf. Sekarang lebar
+  efektif = `max(lebar diminta, lebar kata terpanjang)`, jadi tetap dibungkus per kata.
+- `src/components/diagram/Edge.tsx` dan `src/lib/uml/render-svg.ts` (`renderLabel`): kotak latar putih pada label
+  garis dihapus; teks dirender tebal (700) dengan garis tepi putih (stroke 4px, `paint-order: stroke`) supaya tetap
+  terbaca di atas garis/bentuk tanpa kotak. Berlaku di editor dan di gambar ekspor (DOCX/PNG) sekaligus.
+- `src/app/uml-builder/page.tsx`: tombol tutup (ikon X) ditambahkan di header panel "Properti Elemen"
+  (`setSelectedNodeId(null)`), selain Escape dan klik kanvas kosong yang sudah ada.
+
+**Dijelaskan ke pemilik (bukan kode):** arti notasi kardinalitas ERD (0..1/1/0..*), kenapa satu edge activity
+merute keluar lewat sisi kotak (menghindari menembus kotak lain antara titik asal dan tujuan, bukan bug), dan
+potongan di tepi kanvas (Activity) adalah kanvas tergulir, bukan elemen di luar batas.
+
+**Belum dikerjakan saat laporan di atas ditulis** (sekarang sudah ada rencana 2 tahap yang disetujui pemilik,
+lihat sub-bagian di bawah):
+- ERD padat (banyak entitas + relasi) masih bisa menghasilkan label saling menimpa.
+- Notasi kardinalitas alternatif (crow's-foot) belum dibuat.
+
+### 38.1. Tahap 1 — Notasi kardinalitas crow's-foot (DIKERJAKAN, lolos semua uji)
+
+Pemilik setuju mengganti angka kardinalitas ("0..1", "1", "0..*") dengan simbol crow's-foot standar, dan
+meminta rencana dikirim dulu sebelum eksekusi (rencana disetujui, lihat plan file sesi). Berlaku untuk ERD dan
+Class diagram (field `fromCardinality`/`toCardinality` yang sama di `structure.ts`); diagram lain tidak
+terpengaruh. Nilai bebas di luar 4 pola standar (`1`, `0..1`, `1..*`/`1..n`/`many`, `0..*`/`0..n`/`*`) tetap
+dirender sebagai teks (jaring pengaman, bukan dipaksakan ke simbol).
+
+**Kode yang diubah:**
+- `src/lib/uml/theme.ts`: konstanta geometri simbol baru (`CARDINALITY_TICK`, `CARDINALITY_FOOT_REACH`,
+  `CARDINALITY_FOOT_SPREAD`, `CARDINALITY_GAP`, `CARDINALITY_CIRCLE_R`, `CARDINALITY_SPAN`, `CARDINALITY_SPREAD`).
+- `src/lib/uml/edge-route.ts`: `cardinalityKind()` (klasifikasi nilai → simbol atau `text`) dan
+  `cardinalityShapes()` (geometri simbol sebagai `SvgPrimitive[]`, dipakai bersama React dan SVG string).
+  `EdgeRoute.cardinalities` berubah jadi `CardinalityMark[]` (titik jangkar + arah garis, bukan posisi teks siap pakai).
+- `src/lib/uml/scene.ts`: `cardBox()` dan pencarian posisi di `placeAnnotations()` bercabang menurut jenis
+  (simbol: jejak tetap sepanjang garis, tidak digeser menyamping — notasi standar; teks: perilaku lama,
+  `measureText`). `markerBoxes()` sekarang menyertakan id edge pemilik tiap penanda (panah/belah ketupat), supaya
+  simbol kardinalitas yang sengaja menempel pada penanda MILIK EDGE YANG SAMA tidak dianggap tabrakan (hanya
+  penanda milik edge lain yang dihindari) — perlu juga karena simbol harus tetap di atas garis, tidak bisa digeser
+  menyamping seperti teks. Entitas tempat simbol menempel juga dikecualikan dari pemeriksaan "menimpa kotak"
+  (bersentuhan dengan entitasnya sendiri memang bagian dari notasi).
+- `src/components/diagram/Edge.tsx` & `src/lib/uml/render-svg.ts`: render simbol lewat `cardinalityShapes()`
+  (garis pendek/lingkaran kosong/garpu tiga cabang), kind `text` tetap pakai `<text>` seperti sebelumnya.
+- `scripts/uml-quality.test.ts`: test baru untuk klasifikasi nilai + ERD dua-entitas dengan keempat simbol,
+  `auditDiagram` nol pelanggaran.
+
+**Verifikasi:** `tsc --noEmit`, `eslint` (berkas di atas) bersih; suite UML penuh
+(`uml-quality`, `uml-print`, `uml-structure`, `uml-u1`, `diagram-chat`) 51+8 test, semua lolos.
+
+**Catatan debugging:** simbol "satu" (dua garis pendek) sempat bentrok dengan penanda belah ketupat
+(agregasi/komposisi) pada Class diagram padat ("Sistem Pengaduan", "...Lengkap") — kedua-duanya memang
+ditempatkan di ujung garis yang sama by design. Diperbaiki dengan mengecualikan penanda milik edge yang sama
+dari pemeriksaan tabrakan (lihat perubahan `markerBoxes` di atas); bukan bug di Tahap 2, murni konsekuensi
+notasi simbol yang baru.
+
+### 38.2. Tahap 2 — ERD/Class padat: label tidak lagi saling menimpa (DIKERJAKAN, lolos semua uji)
+
+Sesuai urutan di rencana: tambah dulu test tegas yang gagal (ERD 10 entitas, relasi "mengajukan"/"memiliki"/
+"ditugaskan sebagai"/"mencatat" menumpuk di satu entitas pusat "pengaduan", meniru laporan pemilik), lalu
+perbaiki bertahap sampai lolos, diuji ulang ke suite penuh di tiap langkah (tidak ada langkah yang diterima
+kalau merusak contoh lain yang sudah lolos).
+
+**Test baru:** `scripts/uml-print.test.ts` — "ERD padat (10 entitas, relasi menumpuk di entitas pusat) tidak
+saling menimpa". Awalnya gagal dengan 16 pelanggaran (`auditDiagram` tidak kosong).
+
+**Perbaikan bertahap:**
+1. `src/lib/uml/structure.ts` (`layoutStructure`): jarak antarentitas ERD (`gap`) ditambah sesuai kepadatan
+   relasi (`jumlah relasi / jumlah entitas`), bukan konstanta tetap — ERD kecil/renggang (seperti contoh
+   "ERD Sistem Pengaduan") tetap memakai jarak lama, hanya ERD padat yang direnggangkan lebih jauh.
+2. `src/lib/uml/scene.ts` (`placeAnnotations`, bagian label garis): ditambah kandidat jarak tegak lurus lebih
+   jauh dari garis (0/18/36/60/84 px, bukan cuma dekat garis) dan dua kandidat posisi di luar ujung garis
+   (sedikit melewati titik asal/tujuan) — dipakai hanya kalau kandidat dekat garis/di antara kedua ujung semua
+   bentrok (skornya lebih tinggi lewat penalti jarak, jadi tetap bukan pilihan utama untuk diagram biasa).
+3. Setiap langkah dijalankan ke suite UML penuh; langkah yang sempat membuat contoh ERD/Class lain gagal
+   (pernah terjadi dengan kenaikan jarak yang terlalu besar) ditolak dan nilainya disesuaikan ulang sebelum lanjut.
+
+**Akar masalah sisa (butuh langkah 2 untuk diselesaikan, bukan cukup langkah 1 saja):** satu kasus di test baru
+("mengajukan" pada garis dosen→pengaduan) punya label lebih lebar dari garisnya sendiri (kata tunggal panjang,
+tidak bisa dipecah per kata sejak perbaikan U3 sebelumnya) sehingga di posisi mana pun SEPANJANG garis, kotak
+labelnya tetap menimpa garis lain (riser vertikal pengaduan→notifikasi) yang kebetulan lewat persis di
+tengahnya. Solusinya bukan menambah jarak terus (sudah dicoba, tidak menolong — garis lain tetap lewat di
+tengah berapa pun jarak diperbesar), tapi kandidat posisi "sedikit melewati ujung garis" (langkah 2 poin kedua)
+yang menggeser label ke luar area yang ditimpa.
+
+**Verifikasi akhir (kedua tahap):** `tsc --noEmit` bersih, `eslint` bersih di semua berkas yang disentuh,
+suite UML penuh (`uml-quality`, `uml-print`, `uml-structure`, `uml-u1`, `diagram-chat`) — 60 test, semua lolos
+termasuk test ERD padat baru. Tidak ada regresi pada 15 contoh cetak yang sudah ada sebelumnya.
+
+**Catatan:** browser belum diuji langsung di mesin ini (DB lokal tidak jalan); hasil diverifikasi lewat test
+otomatis (audit kerapian yang sama persis dipakai editor & cetak) dan pembacaan kode. Pemilik yang mengonfirmasi
+tampilan akhir setelah deploy.

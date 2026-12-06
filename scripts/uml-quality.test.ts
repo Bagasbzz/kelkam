@@ -11,8 +11,8 @@ import {
 import type { DiagramEdge, DiagramNode } from "../src/lib/types/diagram.ts";
 import { diagramToSequenceSpec, messageKind, sequenceToDiagram, sequenceSpecErrors, type SequenceSpec } from "../src/lib/uml/sequence.ts";
 import { sequenceShapes } from "../src/lib/uml/sequence-shapes.ts";
-import { routeEdge } from "../src/lib/uml/edge-route.ts";
-import { diagramToSvg, routeAll } from "../src/lib/uml/render-svg.ts";
+import { cardinalityKind, cardinalityShapes, routeEdge } from "../src/lib/uml/edge-route.ts";
+import { auditDiagram, diagramToSvg, routeAll } from "../src/lib/uml/render-svg.ts";
 import { cardBox } from "../src/lib/uml/scene.ts";
 import { parseCompactSpec, specToDiagram } from "../src/lib/uml/pipeline.ts";
 
@@ -336,7 +336,12 @@ test("all structural types survive pipeline parsing, validation, rendering and p
     assert.deepEqual(autoLayoutDiagram(data.nodes, data.edges, fixture.type), data.nodes);
     const svg = diagramToSvg(JSON.parse(JSON.stringify(data)));
     assert.ok(!svg.includes("NaN") && !svg.includes("undefined"));
-    if (fixture.type === "erd") assert.ok(svg.includes("0..*"));
+    if (fixture.type === "erd") {
+      // "1"/"0..*" dikenali dan dirender sebagai simbol crow's-foot (U4), bukan lagi teks angka.
+      const marks = routeAll(data.nodes, data.edges)[0]!.route.cardinalities!;
+      assert.deepEqual(marks.map((m) => m.kind), ["one", "zero-many"]);
+      assert.ok(!svg.includes("0..*"));
+    }
     const png = await svgToPngServer(svg, 1);
     assert.equal(png[0], 137);
     if (process.env.UML_TEST_PNG) {
@@ -344,4 +349,31 @@ test("all structural types survive pipeline parsing, validation, rendering and p
       await writeFile(process.env.UML_TEST_PNG.replace(/\.png$/, `-${fixture.type}.png`), png);
     }
   }
+});
+
+test("kardinalitas ERD/class dikenali jadi simbol crow's-foot, nilai bebas tetap teks", () => {
+  assert.equal(cardinalityKind("1"), "one");
+  assert.equal(cardinalityKind("0..1"), "zero-one");
+  assert.equal(cardinalityKind("1..*"), "one-many");
+  assert.equal(cardinalityKind(" 1..n "), "one-many");
+  assert.equal(cardinalityKind("many"), "one-many");
+  assert.equal(cardinalityKind("0..*"), "zero-many");
+  assert.equal(cardinalityKind("0..n"), "zero-many");
+  assert.equal(cardinalityKind("*"), "zero-many");
+  // Input bebas (editor manual) tidak dipaksakan ke simbol yang mungkin salah arti.
+  assert.equal(cardinalityKind("banyak"), "text");
+  assert.equal(cardinalityKind("2..5"), "text");
+
+  const spec: CompactSpecLike = {
+    elements: [{ id: "a", name: "A", attributes: ["PK id"] }, { id: "b", name: "B", attributes: ["PK id"] }],
+    relations: [{ from: "a", to: "b", fromCardinality: "0..1", toCardinality: "1..*" }],
+  };
+  const parsed = parseCompactSpec(JSON.parse(JSON.stringify(spec)));
+  const data = specToDiagram(parsed, "erd");
+  const marks = routeAll(data.nodes, data.edges)[0]!.route.cardinalities!;
+  assert.deepEqual(marks.map((m) => m.kind), ["zero-one", "one-many"]);
+  // Simbol tidak menembus kotak entitas atau simbol lain (audit kerapian U3/U4).
+  assert.deepEqual(auditDiagram(data), []);
+  // Tiap simbol menghasilkan bentuk SVG nyata (bar/lingkaran/garpu), bukan kosong.
+  for (const mark of marks) assert.ok(cardinalityShapes(mark).length > 0);
 });

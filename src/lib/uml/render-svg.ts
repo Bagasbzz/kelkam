@@ -10,7 +10,7 @@
  * -----------------------------------------------------------------------------
  */
 import type { DiagramEdge, DiagramNode } from "@/lib/types/diagram";
-import { routeEdge, type PlacedLabel } from "@/lib/uml/edge-route";
+import { cardinalityShapes, routeEdge, type CardinalityMark, type PlacedLabel } from "@/lib/uml/edge-route";
 import { auditScene, placeAnnotations, type SceneEdge } from "./scene";
 import { fitTerminators } from "@/lib/uml/node-size";
 import { diagramFontCap, laneTitleFont, layoutNodeText, measureText } from "@/lib/uml/text-fit";
@@ -20,13 +20,13 @@ import { isStructuralNode, orderStructureNodes, structuralShapes } from "./struc
 import {
   ARROW,
   ARROW_OPEN,
+  CARDINALITY_SPAN,
   EDGE_DASH,
   EDGE_DASHED_STROKE,
   EDGE_STROKE,
   EDGE_STROKE_WIDTH,
   FONT_FAMILY,
   INK,
-  LABEL_BORDER,
   LANE_FILL_EVEN,
   LANE_FILL_ODD,
   LANE_HEADER_FILL,
@@ -62,12 +62,15 @@ const num = (value: number) => Number(value.toFixed(1)).toString();
 /** Jarak bawah lane setelah node terbawah. */
 const LANE_BOTTOM_PAD = 28;
 
+/** Primitive SVG (sequenceShapes/structuralShapes/cardinalityShapes) → string, attrs camelCase → kebab-case. */
+function primitiveToSvg(shape: { tag: string; attrs: Record<string, string | number>; text?: string }): string {
+  const attrs = Object.entries(shape.attrs).map(([key, value]) => `${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${esc(String(value))}"`).join(" ");
+  return `<${shape.tag} ${attrs}>${shape.text === undefined ? "" : esc(shape.text)}</${shape.tag}>`;
+}
+
 function renderNode(node: DiagramNode, fontCap?: number): string {
   if (isSequenceNode(node) || isStructuralNode(node)) {
-    return `<g>${(isSequenceNode(node) ? sequenceShapes(node) : structuralShapes(node)).map((shape) => {
-      const attrs = Object.entries(shape.attrs).map(([key, value]) => `${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${esc(String(value))}"`).join(" ");
-      return `<${shape.tag} ${attrs}>${shape.text === undefined ? "" : esc(shape.text)}</${shape.tag}>`;
-    }).join("")}</g>`;
+    return `<g>${(isSequenceNode(node) ? sequenceShapes(node) : structuralShapes(node)).map(primitiveToSvg).join("")}</g>`;
   }
   const { type, width, height } = node;
   const x = node.x + (node.offsetX || 0);
@@ -126,6 +129,7 @@ function renderNode(node: DiagramNode, fontCap?: number): string {
   return `<g>${shape}${text}</g>`;
 }
 
+/** Tanpa kotak latar: teks tebal dengan garis tepi putih agar tetap terbaca di atas garis/bentuk. */
 function renderLabel(label: PlacedLabel): string {
   const firstY = -((label.lines.length - 1) * label.lineHeight) / 2;
   const tspans = label.lines
@@ -133,8 +137,7 @@ function renderLabel(label: PlacedLabel): string {
     .join("");
   return (
     `<g transform="translate(${num(label.x)}, ${num(label.y)})">` +
-    `<rect x="${num(-label.width / 2)}" y="${num(-label.height / 2)}" width="${label.width}" height="${label.height}" fill="white" rx="3" opacity="0.98" stroke="${LABEL_BORDER}" stroke-width="1"/>` +
-    `<text data-k="line" x="0" y="0" text-anchor="middle" dominant-baseline="middle" font-size="${num(label.fontSize)}" font-weight="${label.fontWeight}" fill="${EDGE_STROKE}" font-family="${FONT_FAMILY}">${tspans}</text>` +
+    `<text data-k="line" x="0" y="0" text-anchor="middle" dominant-baseline="middle" font-size="${num(label.fontSize)}" font-weight="700" fill="${EDGE_STROKE}" font-family="${FONT_FAMILY}" stroke="white" stroke-width="4" paint-order="stroke">${tspans}</text>` +
     `</g>`
   );
 }
@@ -206,7 +209,9 @@ export function diagramToSvg(input: SvgDiagramInput): string {
     for (const p of item.route.points) grow(p.x - 6, p.y - 6, p.x + 6, p.y + 6);
     const l = item.route.label;
     if (l) grow(l.x - l.width / 2, l.y - l.height / 2, l.x + l.width / 2, l.y + l.height / 2);
-    item.route.cardinalities?.forEach((c) => grow(c.x - c.text.length * 7, c.y - 20, c.x + c.text.length * 7, c.y + 6));
+    item.route.cardinalities?.forEach((c) => c.kind === "text"
+      ? grow(c.x - c.text.length * 7, c.y - 20, c.x + c.text.length * 7, c.y + 6)
+      : grow(Math.min(c.x, c.x + c.ux * CARDINALITY_SPAN) - 8, Math.min(c.y, c.y + c.uy * CARDINALITY_SPAN) - 8, Math.max(c.x, c.x + c.ux * CARDINALITY_SPAN) + 8, Math.max(c.y, c.y + c.uy * CARDINALITY_SPAN) + 8));
   }
   if (!Number.isFinite(minX)) { minX = 0; minY = 0; maxX = SVG_MIN_WIDTH; maxY = SVG_MIN_HEIGHT; }
 
@@ -243,7 +248,10 @@ export function diagramToSvg(input: SvgDiagramInput): string {
     })
     .join("");
   // Label digambar setelah semua garis & node agar tidak tertimpa garis lain.
-  const labelSvg = routed.map((item) => (item?.route.label ? renderLabel(item.route.label) : "") + (item?.route.cardinalities?.map((c) => `<text data-k="line" x="${c.x}" y="${c.y}" text-anchor="middle" font-family="${FONT_FAMILY}" font-size="20" fill="${EDGE_STROKE}" stroke="white" stroke-width="4" paint-order="stroke">${esc(c.text)}</text>`).join("") ?? "")).join("");
+  const cardinalitySvg = (c: CardinalityMark) => c.kind === "text"
+    ? `<text data-k="line" x="${c.x}" y="${c.y}" text-anchor="middle" font-family="${FONT_FAMILY}" font-size="20" fill="${EDGE_STROKE}" stroke="white" stroke-width="4" paint-order="stroke">${esc(c.text)}</text>`
+    : cardinalityShapes(c).map(primitiveToSvg).join("");
+  const labelSvg = routed.map((item) => (item?.route.label ? renderLabel(item.route.label) : "") + (item?.route.cardinalities?.map(cardinalitySvg).join("") ?? "")).join("");
   const fontCap = diagramFontCap(nodes);
   const ordered = orderStructureNodes(sequenceNodeOrder(nodes));
   const isBackground = (n: DiagramNode) => n.type === "fragment" || n.type === "lifeline" || n.type === "activation" || nodes.some((child) => child.parentId === n.id);

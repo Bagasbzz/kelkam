@@ -6,8 +6,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { printCheck, renderForPrint, renderLaidOutForPrint } from "../src/lib/uml/print.ts";
-import { specToDiagram } from "../src/lib/uml/pipeline.ts";
+import { parseCompactSpec, specToDiagram } from "../src/lib/uml/pipeline.ts";
 import { autoLayoutDiagram } from "../src/lib/uml/diagram-guard.ts";
+import { auditDiagram } from "../src/lib/uml/render-svg.ts";
 import { SAMPLES } from "./fixtures/uml-print-samples.ts";
 import { UML_LIMITS } from "../src/lib/uml/limits.ts";
 import { expandSplitFigures } from "../src/lib/report/figure-placeholders.ts";
@@ -47,6 +48,40 @@ test("diagram besar dipecah dan flowchart terpecah memakai konektor huruf", () =
   const flow = split.find(({ s }) => s.type === "flowchart" || s.type === "activity");
   assert.ok(flow, "ada flowchart/activity yang dipecah");
   assert.match(flow!.r.parts[0].svg, />A</);
+});
+
+test("ERD padat (10 entitas, relasi menumpuk di entitas pusat) tidak saling menimpa", () => {
+  const ent = (id: string, name: string) => ({ id, name, kind: "entity" as const, attributes: ["PK id", "nama"] });
+  const spec = {
+    elements: [
+      ent("mhs", "mahasiswa"),
+      ent("dsn", "dosen"),
+      ent("adm", "admin"),
+      ent("pgd", "pengaduan"),
+      ent("kat", "kategori"),
+      ent("bukti", "bukti"),
+      ent("tl", "tindak_lanjut"),
+      ent("unit", "unit_layanan"),
+      ent("nilai", "penilaian"),
+      ent("notif", "notifikasi"),
+    ],
+    relations: [
+      { from: "mhs", to: "pgd", fromCardinality: "1", toCardinality: "0..*", label: "mengajukan" },
+      { from: "dsn", to: "pgd", fromCardinality: "1", toCardinality: "0..*", label: "mengajukan" },
+      { from: "kat", to: "pgd", fromCardinality: "1", toCardinality: "0..*", label: "memiliki" },
+      { from: "pgd", to: "bukti", fromCardinality: "1", toCardinality: "0..*", label: "memiliki" },
+      { from: "pgd", to: "tl", fromCardinality: "1", toCardinality: "0..*", label: "ditugaskan sebagai" },
+      { from: "unit", to: "tl", fromCardinality: "1", toCardinality: "0..*", label: "mencatat" },
+      { from: "adm", to: "tl", fromCardinality: "1", toCardinality: "0..*", label: "mencatat" },
+      { from: "pgd", to: "nilai", fromCardinality: "1", toCardinality: "0..1", label: "memiliki" },
+      { from: "pgd", to: "notif", fromCardinality: "1", toCardinality: "0..*", label: "memiliki" },
+      { from: "mhs", to: "notif", fromCardinality: "1", toCardinality: "0..*", label: "memiliki" },
+    ],
+  };
+  const parsed = parseCompactSpec(JSON.parse(JSON.stringify(spec)));
+  const data = specToDiagram(parsed, "erd");
+  const issues = auditDiagram(data);
+  assert.deepEqual(issues, [], issues.map((i) => `${i.kind}: ${i.detail}`).join(" | "));
 });
 
 test("flowchart sepanjang batas baru dipecah rapi, teks tetap ≥ 10 pt", () => {

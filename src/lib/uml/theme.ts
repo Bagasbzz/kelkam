@@ -222,6 +222,20 @@ export const ARROW = { width: 10, height: 7, refX: 9, refY: 3.5, points: "0 0, 1
 export const ARROW_OPEN = { width: 11, height: 9, refX: 10, refY: 4.5, path: "M 1 1 L 10 4.5 L 1 8" } as const;
 export const GRID_STEP = 4;
 
+/**
+ * Simbol kardinalitas ERD/Class (crow's-foot), digambar dekat kotak entitas, di atas garis:
+ * simbol maksimum (bar "satu" atau garpu "banyak") tepat di ujung garis, simbol minimum
+ * (bar "wajib" atau lingkaran "opsional") sedikit lebih jauh dari entitas.
+ */
+export const CARDINALITY_TICK = 7;
+export const CARDINALITY_FOOT_REACH = 14;
+export const CARDINALITY_FOOT_SPREAD = 8;
+export const CARDINALITY_GAP = 20;
+export const CARDINALITY_CIRCLE_R = 5;
+/** Jejak total (sepanjang & melintang garis) dipakai scene.ts untuk menghindari tumpang tindih. */
+export const CARDINALITY_SPAN = 30;
+export const CARDINALITY_SPREAD = 16;
+
 /** Jarak rute edge balik (loop) dari sisi node terluar. */
 export const LOOP_OFFSET = 36;
 

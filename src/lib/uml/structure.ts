@@ -200,7 +200,11 @@ export function structureToDiagram(spec: StructureSpec, type: StructuralDiagramT
 export function layoutStructure(nodes: DiagramNode[], edges: DiagramEdge[], type: StructuralDiagramType): DiagramNode[] {
   // State: label transisi adalah inti diagram → jarak antarelemen cukup untuk label (dibungkus ±130 px).
   const stateLabel = type === "state" ? Math.max(0, ...edges.map((e) => (e.label ? Math.min(130, measureText(e.label, 22)) + 40 : 0))) : 0;
-  const gap = type === "erd" ? GAP + 24 : type === "class" ? GAP + 16 : type === "state" ? Math.max(GAP + 16, stateLabel) : GAP;
+  // ERD padat (banyak relasi dibanding entitas): label & kardinalitas butuh lebih banyak ruang di sekitar
+  // entitas yang jadi pusat relasi, supaya tidak saling menimpa (bukan konstanta tetap, ERD kecil tetap rapat).
+  const erdDensity = type === "erd" ? edges.length / Math.max(1, nodes.length) : 0;
+  const erdExtra = type === "erd" ? Math.round(Math.max(0, erdDensity - 0.7) * 180) : 0;
+  const gap = type === "erd" ? GAP + 24 + erdExtra : type === "class" ? GAP + 16 : type === "state" ? Math.max(GAP + 16, stateLabel) : GAP;
   // Jarak antarbaris: label di garis vertikal ditaruh di samping garis, jadi cukup setinggi label 2 baris.
   const rowGap = type === "state" ? Math.min(gap, 96) : gap;
   const result = nodes.map((node) => ({ ...node, ...nodeSize(node), offsetX: 0, offsetY: 0 }));

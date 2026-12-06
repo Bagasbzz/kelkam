@@ -1,6 +1,6 @@
 import React from 'react';
 import { DiagramEdge } from '@/lib/types/diagram';
-import type { EdgeRoute, PlacedLabel } from '@/lib/uml/edge-route';
+import { cardinalityShapes, type EdgeRoute, type PlacedLabel } from '@/lib/uml/edge-route';
 import { messageKind } from '@/lib/uml/sequence';
 import {
   EDGE_DASH,
@@ -8,7 +8,6 @@ import {
   EDGE_STROKE,
   EDGE_STROKE_WIDTH,
   FONT_FAMILY,
-  LABEL_BORDER,
 } from '@/lib/uml/theme';
 
 interface EdgeProps {
@@ -17,29 +16,22 @@ interface EdgeProps {
   route: EdgeRoute;
 }
 
+/** Tanpa kotak latar: teks tebal dengan garis tepi putih agar tetap terbaca di atas garis/bentuk. */
 function LabelBox({ label }: { label: PlacedLabel }) {
   const firstY = -((label.lines.length - 1) * label.lineHeight) / 2;
   return (
     <g transform={`translate(${label.x}, ${label.y})`} style={{ pointerEvents: 'none' }}>
-      <rect
-        x={-label.width / 2}
-        y={-label.height / 2}
-        width={label.width}
-        height={label.height}
-        fill="white"
-        rx={3}
-        opacity={0.98}
-        stroke={LABEL_BORDER}
-        strokeWidth="1"
-      />
       <text
         x={0}
         y={0}
         textAnchor="middle"
         dominantBaseline="middle"
+        stroke="white"
+        strokeWidth={4}
+        paintOrder="stroke"
         style={{
           fontSize: `${label.fontSize}px`,
-          fontWeight: label.fontWeight,
+          fontWeight: 700,
           fill: EDGE_STROKE,
           fontFamily: FONT_FAMILY,
           letterSpacing: 0,
@@ -81,7 +73,12 @@ const Edge: React.FC<EdgeProps> = ({ edge, route }) => {
 /** Label edge, dirender di atas node (urutan sama dengan render-svg.ts). */
 export const EdgeLabel: React.FC<{ route: EdgeRoute }> = ({ route }) => {
   const { label, cardinalities } = route;
-  return <g>{label && <LabelBox label={label} />}{cardinalities?.map((c, i) => <text key={i} x={c.x} y={c.y} textAnchor="middle" fill={EDGE_STROKE} fontSize={20} fontFamily={FONT_FAMILY} stroke="white" strokeWidth={4} paintOrder="stroke">{c.text}</text>)}</g>;
+  return <g>
+    {label && <LabelBox label={label} />}
+    {cardinalities?.map((c, i) => c.kind === 'text'
+      ? <text key={i} x={c.x} y={c.y} textAnchor="middle" fill={EDGE_STROKE} fontSize={20} fontFamily={FONT_FAMILY} stroke="white" strokeWidth={4} paintOrder="stroke">{c.text}</text>
+      : <g key={i}>{cardinalityShapes(c).map((shape, j) => React.createElement(shape.tag, { ...shape.attrs, key: j }, shape.text))}</g>)}
+  </g>;
 };
 
 export default Edge;

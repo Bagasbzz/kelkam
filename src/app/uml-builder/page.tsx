@@ -1045,8 +1045,17 @@ export default function UMLBuilder() {
       <h3 style={{ fontSize: '0.875rem', fontWeight: 700, color: '#1e293b', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
         <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#4f46e5' }} />
         Properti Elemen
+        <button
+          type="button"
+          onClick={() => setSelectedNodeId(null)}
+          aria-label="Tutup properti elemen"
+          title="Tutup dan kembali ke diagram"
+          style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', justifyContent: 'center', width: '28px', height: '28px', borderRadius: '9999px', border: '1px solid #e2e8f0', background: 'white', color: '#64748b', cursor: 'pointer' }}
+        >
+          <X size={14} />
+        </button>
       </h3>
-      
+
       <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'flex-start', marginBottom: '1rem' }}>
         <div className={styles.inputGroup} style={{ flex: 1, minWidth: '200px', marginBottom: 0 }}>
           <label htmlFor="selected-node-label">Label Elemen</label>
