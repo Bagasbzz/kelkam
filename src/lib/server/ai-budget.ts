@@ -94,6 +94,8 @@ export function aiBudgetLimits(): BudgetLimits {
 
 // These are deliberately conservative admission units, NOT a provider billing guarantee.
 // Each retry is a separate transport call and is debited again, even on timeout/error.
+/** Maksimal gambar dalam satu permintaan AI (biaya); engine agent memangkas gambar lama agar tidak melewati ini. */
+export const MAX_AI_REQUEST_IMAGES = 8;
 export function estimateAiCharge(body: Record<string, unknown>, kind: "chat" | "image", fastModel: string): BudgetCharge {
   if (typeof body.model !== "string" || !body.model) throw new AiBudgetError("Model AI tidak valid.");
   let images = 0;
@@ -104,7 +106,7 @@ export function estimateAiCharge(body: Record<string, unknown>, kind: "chat" | "
     return value;
   });
   const bytes = Buffer.byteLength(input, "utf8");
-  if (images > 8 || bytes + 1024 > 300_000) throw new AiBudgetError("Konteks AI terlalu besar. Persempit permintaan.");
+  if (images > MAX_AI_REQUEST_IMAGES || bytes + 1024 > 300_000) throw new AiBudgetError("Konteks AI terlalu besar. Persempit permintaan.");
   // Units follow estimated tokens (about 3 bytes per token for Indonesian/JSON text), not raw bytes,
   // so the daily brake matches real provider usage instead of counting 3-4x too high.
   const inputTokens = Math.ceil(bytes / 3) + images * 32_768 + 1024;

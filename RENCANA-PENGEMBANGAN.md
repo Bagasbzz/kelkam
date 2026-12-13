@@ -2231,4 +2231,38 @@ Belum diuji di hosting asli (batas body/timeout LiteSpeed untuk potongan 6 MB).
 **Belum dikerjakan**: E (mode laporan sederhana, pertanyaan data uji di awal) dan G Presentasi (penjelasan batas 20
 slide, alur "terima/buang"); menunggu pilihan pemilik.
 
+**Deploy (2026-12-13)**: commit `24d01b4` (hanya berkas bagian ini; OTP dan P5 tidak ikut) di-push ke `main`, deploy
+run 49074611950 hijau, `/api/release` = `24d01b4`. `/`, `/login` 200; `/api/files/chunked` aktif (meminta login).
+Unggahan file besar di hosting asli belum dicoba dengan akun sungguhan.
+
+**Uji langsung di keluhkampus.id (2026-12-13, akun pemilik, data uji sudah dihapus)**
+- Berhasil di hosting asli: DOCX 35 MB (6 potongan, 21 detik) dan DOCX 87 MB berisi 10 foto (15 potongan,
+  45 detik), tiap potongan 6 MB lolos LiteSpeed (200), teks terbaca, bahan tersimpan dengan `fileId`. Bahan yang
+  sama juga bisa dipasang ke proyek Diagram dan Presentasi.
+- AI Laporan melihat 4 foto (35 MB) sekaligus dan menyebut isi tiap foto dengan benar.
+- Revisi bab "Hasil Observasi" beserta subbabnya: tidak ada subbab dobel, bab lain tidak berubah.
+- Pemeriksa sitasi (dijalankan lokal pada 19 draf asli akun pemilik, hanya baca): tanda "tidak cocok" turun dari
+  218 (versi sebelum `24d01b4`) menjadi 15; sisanya kebanyakan nama dan tahun yang sama (perlu 2026a/2026b) atau
+  memang tidak ada di daftar sumber.
+- Ditemukan dan diperbaiki (commit lanjutan setelah `24d01b4`, atas permintaan pemilik "commit, deploy, tes ulang"):
+  1. AI membuka 10 foto → gagal lagi "Data yang dikirim terlalu besar". Akar: gerbang anggaran AI
+     (`ai-budget.ts`) menolak permintaan berisi lebih dari 8 gambar, sedangkan engine menyimpan 2 pesan × 6 gambar.
+     Perbaikan: `limitRequestImages` di `engine.ts` memangkas gambar hasil tool dari yang paling lama sampai total
+     gambar (termasuk lampiran pengguna) ≤ `MAX_AI_REQUEST_IMAGES` (8, satu sumber di `ai-budget.ts`).
+  2. Foto ke-10 dari DOCX 87 MB tidak terambil: jatah gambar Laporan 80 MB → sekarang mengikuti batas bahan 100 MB.
+  3. Revisi subbab 2.1 tertulis "3.1": judul dokumen "# ..." ikut dihitung sebagai bab. `chapterSections` di
+     `assistant.ts` hanya menghitung heading bab (## bila ada).
+  4. Presentasi tidak menemukan satu pun foto di DOCX: foto di atas 4 MB dibuang (`material-images.ts`) dan jatah
+     total 40 MB. Sekarang foto s.d. 15 MB diperkecil ke sisi 2048 px JPEG lalu disimpan; jatah total 100 MB.
+     Ini juga akar keluhan "gambarnya tidak masuk semua" di Presentasi (foto kamera biasanya 4–10 MB).
+  5. Setelah pengguna sempat menulis "cukup jawab", permintaan "buatkan rencana laporan ... BAB I, BAB II" tetap
+     dikerjakan sebagai jawaban satu bagian. `report-intent.ts`: permintaan menyusun laporan atau daftar beberapa bab
+     mengembalikan mode laporan.
+  6. "Tidak perlu sumber jurnal" tetap ditolak saat eksekusi ("Belum ada sumber terverifikasi"). Sekarang frasa
+     tanpa sumber/jurnal/referensi mematikan sitasi dan daftar pustaka.
+- Verifikasi lokal: `tsc` bersih, `npm test` 454/454 lulus (tes baru untuk tiap perbaikan di atas).
+- Catatan lain (belum diubah): draf pendek tidak membuat subbab 1.1/1.2 dan 3.1 walau diminta; panjang ±900 kata
+  dari target 600. File uji (35 MB dan 87 MB) tetap ada di folder unggahan akun pemilik karena belum ada fitur hapus
+  file; bisa dihapus lewat cPanel bila perlu.
+
 

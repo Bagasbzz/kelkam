@@ -29,7 +29,7 @@ import { prisma } from "@/lib/db/prisma";
 import { aiClient, stripDashes, stripThinking, AI_MODEL_FAST, AI_TRACE_RUN_HEADER, AI_TRACE_STEP_HEADER } from "@/lib/ai/client";
 import { detectInjection, injectionWarning } from "@/lib/ai/guard";
 import { sanitizePublicErrorText, toPublicAssistantMessage, toPublicErrorMessage } from "@/lib/errors";
-import { AiBudgetError, runWithAiOwner } from "@/lib/server/ai-budget";
+import { AiBudgetError, MAX_AI_REQUEST_IMAGES, runWithAiOwner } from "@/lib/server/ai-budget";
 import { maintenanceBlocks } from "@/lib/server/maintenance";
 import { providerFailureDiagnostic } from "./provider-diagnostics";
 
@@ -417,13 +417,15 @@ export function buildStateMessage(messages: readonly Msg[], blocks: readonly Age
 }
 
 /**
- * Pesan gambar hasil tool yang tetap dikirim ke model. Gambar ikut terkirim ulang di setiap langkah dan
- * tidak terhitung di CONTEXT_SOFT_LIMIT_CHARS, sehingga tanpa batas ini run yang membuka banyak foto
- * ditolak provider ("Data yang dikirim terlalu besar") dan row run di database membengkak.
+ * Gambar hasil tool ikut terkirim ulang di setiap langkah dan tidak terhitung di CONTEXT_SOFT_LIMIT_CHARS.
+ * Gerbang anggaran AI menolak permintaan berisi lebih dari MAX_AI_REQUEST_IMAGES gambar ("Konteks AI
+ * terlalu besar" → "Data yang dikirim terlalu besar"), jadi gambar hasil tool yang lebih lama dipangkas
+ * lebih dulu sampai total gambar (termasuk lampiran pengguna) muat. Gambar terbaru selalu diprioritaskan.
  */
-const KEEP_IMAGE_MESSAGES = 2;
+const OLD_IMAGES_NOTE = "[gambar lama dihapus agar permintaan tidak terlalu besar; panggil tool lagi bila perlu melihatnya]";
 
-const hasImages = (m: Msg) => m.role === "user" && Array.isArray(m.content) && m.content.some((p) => p.type === "image_url");
+const imageCount = (m: Msg) => (m.role === "user" && Array.isArray(m.content) ? m.content.filter((p) => p.type === "image_url").length : 0);
+const hasImages = (m: Msg) => imageCount(m) > 0;
 /** Hanya gambar dari hasil tool (lihat imagesToUserMessage); gambar lampiran pengguna tidak dipangkas di sini. */
 const hasToolImages = (m: Msg) => hasImages(m) && Array.isArray(m.content)
   && m.content.some((p) => p.type === "text" && p.text.includes(TOOL_IMAGES_MARKER));
@@ -434,14 +436,35 @@ function imagesToNote(m: Msg, note: string): Msg {
   return { role: "user", content: `${text}\n${note}` };
 }
 
+/** Sisakan `keep` gambar pertama di pesan gambar tool; sisanya diganti catatan. */
+function keepFirstImages(m: Msg, keep: number): Msg {
+  if (!Array.isArray(m.content)) return m;
+  let kept = 0;
+  const parts = m.content.filter((p) => p.type !== "image_url" || kept++ < keep);
+  const dropped = imageCount(m) - keep;
+  return { role: "user", content: [...parts, { type: "text", text: `[${dropped} gambar terakhir di pesan ini tidak dikirim karena batas gambar per permintaan; panggil tool lagi bila perlu melihatnya]` }] } as Msg;
+}
+
+/** Pastikan total gambar dalam permintaan ≤ max: pangkas gambar hasil tool dari yang paling lama. */
+export function limitRequestImages(messages: Msg[], max = MAX_AI_REQUEST_IMAGES): Msg[] {
+  const userImages = messages.reduce((n, m) => n + (hasToolImages(m) ? 0 : imageCount(m)), 0);
+  let budget = Math.max(0, max - userImages);
+  let changed = false;
+  const out = [...messages];
+  for (let i = out.length - 1; i >= 0; i--) {
+    if (!hasToolImages(out[i])) continue;
+    const count = imageCount(out[i]);
+    if (count <= budget) { budget -= count; continue; }
+    out[i] = budget > 0 ? keepFirstImages(out[i], budget) : imagesToNote(out[i], OLD_IMAGES_NOTE);
+    budget = 0;
+    changed = true;
+  }
+  return changed ? out : messages;
+}
+
 /** Pangkas tool result lama supaya konteks model & ukuran row tetap terkendali. */
 function compactMessages(messages: Msg[], force = false): Msg[] {
-  let imageMessages = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (!hasToolImages(messages[i]) || ++imageMessages <= KEEP_IMAGE_MESSAGES) continue;
-    messages = messages.map((m, j) => (j <= i && hasToolImages(m) ? imagesToNote(m, "[gambar lama dihapus agar permintaan tidak terlalu besar; panggil tool lagi bila perlu melihatnya]") : m));
-    break;
-  }
+  messages = limitRequestImages(messages);
   const total = messages.reduce((n, m) => n + (typeof m.content === "string" ? m.content.length : 0), 0);
   if (!force && total < CONTEXT_SOFT_LIMIT_CHARS) return messages;
   const cutoff = Math.max(0, messages.length - COMPACT_KEEP_LAST);

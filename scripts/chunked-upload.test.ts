@@ -10,7 +10,7 @@ import { prisma } from "../src/lib/db/prisma.ts";
 import { appendChunk, cancelChunkedUpload, finishChunkedUpload, startChunkedUpload } from "../src/lib/storage/chunked-upload.ts";
 import { MAX_MATERIAL_FILE_BYTES, UPLOAD_CHUNK_BYTES } from "../src/lib/file-limits.ts";
 import { extractDocx, extractImagesFromFile } from "../src/lib/server/extract-text.ts";
-import { findSectionIndex, sectionWithChildrenEnd } from "../src/lib/server/laporan/assistant.ts";
+import { chapterSections, findSectionIndex, sectionWithChildrenEnd } from "../src/lib/server/laporan/assistant.ts";
 
 async function storage(t: TestContext) {
   const root = await mkdtemp(path.join(tmpdir(), "chunked-upload-"));
@@ -122,4 +122,79 @@ test("section revision spans the chapter with its subsections and matches titles
   assert.equal(findSectionIndex(sections, "Pendahuluan"), 0);
   assert.equal(findSectionIndex(sections, "bab ii tinjauan pustaka"), 3);
   assert.equal(findSectionIndex(sections, "tidak ada"), -1);
+});
+
+test("gambar hasil tool dipangkas dari yang lama agar total per permintaan tidak lewat batas anggaran", async () => {
+  const { limitRequestImages } = await import("../src/lib/server/agent-runs/engine.ts");
+  const { MAX_AI_REQUEST_IMAGES } = await import("../src/lib/server/ai-budget.ts");
+  const img = { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } };
+  const toolMsg = (n: number) => ({ role: "user", content: [{ type: "text", text: `${n} gambar dari hasil tool terakhir (x)` }, ...Array.from({ length: n }, () => img)] });
+  const count = (ms: Array<{ content: unknown }>) => ms.reduce((t, m) => t + (Array.isArray(m.content) ? m.content.filter((p: { type: string }) => p.type === "image_url").length : 0), 0);
+
+  // Dua batch berisi 6 gambar (kasus yang gagal di situs live): batch terbaru utuh, batch lama sisa 2.
+  const two = [{ role: "user", content: "lihat semua foto" }, toolMsg(6), { role: "assistant", content: "lanjut" }, toolMsg(6)];
+  const out = limitRequestImages(two as never) as Array<{ content: unknown }>;
+  assert.equal(count(out), MAX_AI_REQUEST_IMAGES);
+  assert.equal(count([out[3]]), 6);
+  assert.equal(count([out[1]]), 2);
+  assert.match(JSON.stringify(out[1]), /tidak dikirim karena batas gambar/);
+
+  // Tiga batch: yang paling lama menjadi catatan teks saja.
+  const three = [toolMsg(6), toolMsg(6), toolMsg(6)];
+  const out3 = limitRequestImages(three as never) as Array<{ content: unknown }>;
+  assert.equal(count(out3), MAX_AI_REQUEST_IMAGES);
+  assert.equal(typeof out3[0].content, "string");
+  assert.match(String(out3[0].content), /gambar lama dihapus/);
+
+  // Lampiran gambar pengguna tidak dipangkas, tetapi ikut dihitung.
+  const user = { role: "user", content: [{ type: "text", text: "foto saya" }, img, img, img] };
+  const out4 = limitRequestImages([user, toolMsg(6)] as never) as Array<{ content: unknown }>;
+  assert.equal(count([out4[0]]), 3);
+  assert.equal(count(out4), MAX_AI_REQUEST_IMAGES);
+
+  // Di bawah batas: tidak diubah.
+  const small = [toolMsg(4)];
+  assert.equal(limitRequestImages(small as never), small);
+});
+
+test("judul dokumen '#' tidak dihitung sebagai bab saat menomori revisi subbab", () => {
+  const withTitle = [{ title: "Laporan Observasi", level: 1 }, { title: "Pendahuluan", level: 2 }, { title: "Hasil Observasi", level: 2 }, { title: "2.1 Gerbang", level: 3 }, { title: "Penutup", level: 2 }];
+  const chapters = chapterSections(withTitle);
+  assert.deepEqual(chapters.map((c) => c.title), ["Pendahuluan", "Hasil Observasi", "Penutup"]);
+  // Subbab 2.1 berada di bab ke-2 (indeks 1), bukan ke-3.
+  assert.equal(chapters.indexOf(withTitle[2]), 1);
+  // Draf yang memakai "#" untuk bab tetap dikenali.
+  const hashOnly = [{ title: "BAB I", level: 1 }, { title: "1.1 Latar", level: 3 }, { title: "BAB II", level: 1 }];
+  assert.equal(chapterSections(hashOnly).length, 2);
+});
+
+test("Presentasi: foto besar (> 4 MB) di DOCX diperkecil dan tetap masuk, bukan dibuang", async (t) => {
+  const { rows } = await storage(t);
+  const { createCanvas } = await import("@napi-rs/canvas");
+  const { saveUpload } = await import("../src/lib/storage/upload.ts");
+  const { extractMaterialImages } = await import("../src/lib/server/presentasi/material-images.ts");
+  const { inspectImage } = await import("../src/lib/server/image-convert.ts");
+  const photo = () => {
+    const c = createCanvas(1800, 1400);
+    const g = c.getContext("2d");
+    const img = g.createImageData(1800, 1400);
+    for (let i = 0; i < img.data.length; i++) img.data[i] = (i + 3) % 4 === 0 ? 255 : (Math.random() * 255) | 0;
+    g.putImageData(img, 0, 0);
+    return c.toBuffer("image/png");
+  };
+  const docx = await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph({ children: [new TextRun("Dokumentasi")] })] }] }));
+  const zip = await JSZip.loadAsync(docx);
+  const big = [photo(), photo(), photo()];
+  assert.ok(big.every((b) => b.length > 4 * 1024 * 1024), "foto uji harus di atas 4 MB");
+  big.forEach((b, i) => zip.file(`word/media/image${i + 1}.png`, b, { compression: "STORE" }));
+  const buffer = await zip.generateAsync({ type: "nodebuffer", compression: "STORE" });
+  const saved = await saveUpload({ ownerId: "owner-p", buffer, originalName: "dokumentasi.docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+  const images = await extractMaterialImages("owner-p", saved.id, "dokumentasi.docx");
+  assert.equal(images.length, 3);
+  for (const image of images) {
+    const row = rows.find((r) => r.id === image.fileId)!;
+    assert.ok(row.size <= 4 * 1024 * 1024, `gambar tersimpan ${row.size} byte`);
+    const info = inspectImage(await readFile(row.filePath));
+    assert.equal(Math.max(info.width, info.height), 1800);
+  }
 });

@@ -9,13 +9,17 @@
  */
 import JSZip from "jszip";
 import { extractImagesFromFile, type ExtractedImage } from "@/lib/server/extract-text";
-import { inspectImage } from "@/lib/server/image-convert";
+import { inspectImage, toVisionImage } from "@/lib/server/image-convert";
 import { readUpload, saveUpload } from "@/lib/storage/upload";
+import { MAX_MATERIAL_FILE_BYTES, MAX_MATERIAL_IMAGE_BYTES } from "@/lib/file-limits";
 import { MAX_MATERIAL_IMAGES } from "./state";
 import { LOGO_MARKER } from "@/lib/presentation/document-figures";
 
 export { LOGO_MARKER };
+/** Ukuran gambar yang disimpan untuk slide. Foto lebih besar (s.d. 15 MB) diperkecil, bukan dibuang. */
 const MAX_BYTES = 4 * 1024 * 1024;
+/** Sisi terpanjang foto besar setelah diperkecil; cukup tajam untuk slide layar penuh. */
+const SLIDE_MAX_SIDE = 2048;
 /** Baris keterangan gambar di laporan Indonesia/Inggris. */
 const CAPTION = /^(gambar|gbr\.?|figure|fig\.?|diagram|tabel|table)\s*[\dIVXL]+([.\-]\d+)*\b/i;
 /** Aset kode di ZIP (ikon, launcher, gambar build) bukan bahan presentasi. */
@@ -84,13 +88,14 @@ export async function extractMaterialImages(ownerId: string, fileId: string, fil
   if (!zip && !/\.(docx|pptx|pdf)$/i.test(fileName)) return [];
   const buffer = await readUpload(fileId, ownerId).catch(() => null);
   if (!buffer) return [];
+  // Jatah total mengikuti batas file bahan (100 MB): dulu 40 MB sehingga DOCX penuh foto hanya terbaca sebagian.
   const { images } = await extractImagesFromFile(buffer, fileName, zip
-    ? { maxImages: 150, maxPdfPages: 20, maxTotalBytes: 60 * 1024 * 1024 }
-    : { maxImages: 40, maxPdfPages: 20, maxTotalBytes: 40 * 1024 * 1024 });
+    ? { maxImages: 150, maxPdfPages: 20, maxTotalBytes: MAX_MATERIAL_FILE_BYTES }
+    : { maxImages: 40, maxPdfPages: 20, maxTotalBytes: MAX_MATERIAL_FILE_BYTES });
   const captions = /\.docx$/i.test(fileName) ? await docxCaptions(buffer).catch(() => new Map<string, string>()) : new Map<string, string>();
 
   const measured: Candidate[] = images
-    .filter((image) => (image.mime === "image/png" || image.mime === "image/jpeg") && image.bytes.length >= 1024 && image.bytes.length <= MAX_BYTES)
+    .filter((image) => (image.mime === "image/png" || image.mime === "image/jpeg") && image.bytes.length >= 1024 && image.bytes.length <= MAX_MATERIAL_IMAGE_BYTES)
     .filter((image) => !zip || !CODE_ASSET.test(mediaPath(image.path)))
     .map((image, i) => ({ image, rank: /\.pdf#/i.test(image.path) || zip ? i : order(image.path) }))
     .sort((a, b) => a.rank - b.rank)
@@ -120,7 +125,11 @@ export async function extractMaterialImages(ownerId: string, fileId: string, fil
   for (const [n, { item, i }] of chosen.entries()) {
     const logo = i === logoAt;
     try {
-      const saved = await saveUpload({ ownerId, buffer: item.image.bytes, originalName: `${base}-gambar-${n + 1}.${item.image.mime === "image/png" ? "png" : "jpg"}`, mime: item.image.mime });
+      // Foto kamera biasanya 4–10 MB; dulu langsung dibuang sehingga "gambarnya tidak masuk semua".
+      let { bytes, mime } = item.image;
+      if (bytes.length > MAX_BYTES) ({ bytes, mime } = await toVisionImage(bytes, SLIDE_MAX_SIDE));
+      if (bytes.length > MAX_BYTES) continue;
+      const saved = await saveUpload({ ownerId, buffer: bytes, originalName: `${base}-gambar-${n + 1}.${mime === "image/png" ? "png" : "jpg"}`, mime });
       out.push({ fileId: saved.id, title: imageTitle(item, n + 1, fileName, zip, logo).slice(0, 200), ...(logo ? { logo: true } : {}) });
     } catch { /* An image that cannot be stored is skipped. */ }
   }

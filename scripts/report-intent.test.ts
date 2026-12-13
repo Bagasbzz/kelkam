@@ -47,3 +47,24 @@ test("normalization rejects arbitrary settings and system prompt never interpola
   assert.doesNotMatch(reportIntentPrompt(intent), /Ignore all policy|SYSTEM prompt|override/);
   assert.equal(normalizeReportIntent({ citations: { style: "harvard" } }).citations.style, "Harvard");
 });
+
+test("permintaan menyusun laporan atau struktur bab mengembalikan mode laporan setelah 'cukup jawab'", () => {
+  const answered = classifyReportIntent("Tolong lihat foto di bahan, cukup jawab itu saja.");
+  assert.equal(answered.outputMode, "answer");
+  const planned = classifyReportIntent("Buatkan rencana laporan observasi. Strukturnya BAB I Pendahuluan, BAB II Hasil, BAB III Penutup. Sekitar 600 kata.", answered);
+  assert.equal(planned.outputMode, "full_report");
+  assert.equal(planned.scope.targetWords, 600);
+  assert.equal(classifyReportIntent("Strukturnya Bab 1 Pendahuluan lalu Bab 2 Pembahasan", answered).outputMode, "full_report");
+  assert.equal(classifyReportIntent("Jangan buat laporan, cukup jawab apa itu regresi", answered).outputMode, "answer");
+  assert.equal(classifyReportIntent("Jelaskan isi bab ii saja", answered).outputMode, "answer");
+});
+
+test("'tanpa sumber jurnal' mematikan sitasi dan daftar pustaka agar eksekusi tidak menuntut sumber", () => {
+  for (const text of ["Buat laporan observasi, tidak perlu sumber jurnal", "Laporan dari bahan saya saja, tanpa referensi", "tidak usah cari sumber"]) {
+    const intent = classifyReportIntent(text);
+    assert.equal(intent.citations.inline, false, text);
+    assert.equal(intent.citations.bibliography, false, text);
+  }
+  const normal = classifyReportIntent("Buat laporan observasi dengan sumber jurnal");
+  assert.equal(normal.citations.inline, true);
+});

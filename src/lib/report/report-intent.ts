@@ -57,11 +57,14 @@ export function classifyReportIntent(message: string, previous?: Partial<ReportI
   const text = clean(message);
   const positive = (pattern: RegExp) => Array.from(text.matchAll(pattern)).filter((match) => !/(?:bukan|jangan|tanpa|tidak(?: perlu| usah)?|don't|do not|not|no)\s+(?:(?:buat|membuat|tulis|write|a|the)\s+)?$/.test(text.slice(Math.max(0, match.index! - 45), match.index)));
   const full = positive(/\b(?:laporan lengkap|skripsi lengkap|full report|semua bab|bab\s*(?:i|1)\s*(?:sampai|hingga|to|-|\u2013)\s*(?:v|5))\b/g);
+  // Permintaan menyusun laporan atau menyebut struktur beberapa bab mengembalikan mode laporan,
+  // walau sebelumnya pengguna sempat meminta "cukup jawab" untuk pertanyaan sampingan.
+  const structured = positive(/\b(?:(?:buat(?:kan)?|susun(?:kan)?|tulis(?:kan)?)\s+(?:rencana\s+|draf\s+)?laporan|bab\s+(?:i|1)\b[\s\S]{0,400}?\bbab\s+(?:ii|2))\b/g);
   const review = positive(/\b(?:tinjauan pustaka|literature review|review jurnal|sintesis penelitian terdahulu)\b/g);
   const citations = positive(/\b(?:(?:hanya|cuma|just|only)\s+(?:sitasi|citations?|daftar pustaka|bibliografi|references)|(?:sitasi|citations?|daftar pustaka|bibliografi|references)\s+(?:saja|only)|citations?[- ]only)\b/g);
   const answer = /^(?:tolong\s+)?(?:jawab|jelaskan|apa itu|mengapa|bagaimana|how|why|what is)\b/.test(text) || /\b(?:jawab saja|jawaban saja|answer only|hanya jawab|cukup jawab)\b/.test(text);
   const restrictedReview = review.some((match) => /(?:hanya|cuma|only)\s*$/.test(text.slice(0, match.index)) || /^\s+saja\b/.test(text.slice(match.index! + match[0].length)));
-  const nextMode: ReportOutputMode | undefined = citations.length ? "citations_only" : restrictedReview ? "literature_review" : full.length ? "full_report" : review.length ? "literature_review" : answer && (!intent.explicit.outputMode || /\b(?:jawaban saja|jawab saja|answer only|hanya jawab|cukup jawab)\b/.test(text)) ? "answer" : undefined;
+  const nextMode: ReportOutputMode | undefined = citations.length ? "citations_only" : restrictedReview ? "literature_review" : full.length || structured.length ? "full_report" : review.length ? "literature_review" : answer && (!intent.explicit.outputMode || /\b(?:jawaban saja|jawab saja|answer only|hanya jawab|cukup jawab)\b/.test(text)) ? "answer" : undefined;
   if (nextMode) {
     const changed = nextMode !== intent.outputMode;
     intent.outputMode = nextMode;
@@ -95,6 +98,10 @@ export function classifyReportIntent(message: string, previous?: Partial<ReportI
   for (const match of text.matchAll(bib)) { intent.citations.bibliography = !/tanpa|jangan|tidak|no/.test(match[1]); intent.explicit.citations = true; }
   const inline = /\b(tanpa|jangan|tidak perlu|sertakan|tambahkan|include|no)\s+(?:sitasi|citations?)\b/g;
   for (const match of text.matchAll(inline)) { intent.citations.inline = !/tanpa|jangan|tidak|no/.test(match[1]); intent.explicit.citations = true; }
+  // "Tanpa sumber jurnal/referensi": laporan dari bahan sendiri, jadi tidak ada sitasi maupun daftar pustaka
+  // (sebelumnya eksekusi tetap menuntut minimal 3 sumber terverifikasi).
+  const noSources = /\b(?:tanpa|jangan pakai|tidak perlu|tidak usah|tidak pakai)\s+(?:(?:cari|mencari|pakai|memakai|menggunakan)\s+)?(?:sumber(?:\s+(?:jurnal|pustaka|referensi))?|jurnal|referensi)\b/.test(text);
+  if (noSources) { intent.citations.inline = false; intent.citations.bibliography = false; intent.explicit.citations = true; }
   return normalizeReportIntent(intent);
 }
 

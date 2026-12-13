@@ -665,6 +665,15 @@ export function sectionWithChildrenEnd(sections: { level: number; start: number 
   return next ? next.start : totalLines;
 }
 
+/**
+ * Heading bab: "##" bila ada; "#" hanya dipakai bila draf tidak punya "##" sama sekali.
+ * "# Judul Laporan" di awal draf adalah judul dokumen, bukan bab.
+ */
+export function chapterSections<T extends { level: number }>(sections: T[]): T[] {
+  const level = sections.some((s) => s.level === 2) ? 2 : 1;
+  return sections.filter((s) => s.level === level);
+}
+
 /** Cari bagian: judul persis dulu (tanpa nomor), baru kecocokan sebagian. */
 export function findSectionIndex(sections: { title: string }[], wanted: string) {
   const norm = (s: string) => s.toLowerCase().replace(/^(bab\s+[ivxlcdm\d]+\s*[.:-]?\s*|\d+(\.\d+)*\.?\s+)/i, "").trim();
@@ -871,9 +880,11 @@ async function runTool(state: SessionState, name: string, args: Record<string, u
         const subs = sections.filter((s) => s.level === 3 && s.start > sec.start && s.start < end).map((s) => s.title);
         if (subs.length) return { error: `Bab "${sec.title}" terlalu panjang untuk ditulis ulang sekaligus. Revisi per subbab dengan reviseSection memakai judul subbab: ${subs.slice(0, 20).join(" | ")}` };
       }
-      // Nomor bab = urutan di antara heading ## (bukan urutan semua heading, yang menghasilkan "27.1").
-      const chapters = sections.filter((s) => s.level <= 2);
-      const parent = sec.level <= 2 ? sec : [...sections.slice(0, idx)].reverse().find((s) => s.level <= 2);
+      // Nomor bab = urutan di antara heading bab (bukan urutan semua heading, yang menghasilkan "27.1").
+      // Judul dokumen "# ..." bukan bab: tanpa ini subbab 2.1 ditulis ulang sebagai "3.1".
+      const chapters = chapterSections(sections);
+      const chapterLevel = chapters[0]?.level ?? 2;
+      const parent = sec.level <= chapterLevel ? sec : [...sections.slice(0, idx)].reverse().find((s) => s.level === chapterLevel);
       const chapterIdx = parent ? Math.max(0, chapters.indexOf(parent)) : 0;
       const payload = await buildProjectPayload({ id: state.id, ownerId: state.ownerId, brief: state.brief, plan: state.plan ?? { outline: [], diagrams: [], tables: [], figures: [], sourceQueries: [] }, sources: state.sources, materials: state.materials });
       const planSec = state.plan?.outline.find((s) => s.title.toLowerCase() === (parent ?? sec).title.toLowerCase());

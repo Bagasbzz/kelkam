@@ -233,7 +233,8 @@ async function viewMaterialPages(ctx: MaterialToolContext, args: Result): Promis
  */
 async function extractMaterialImages(ctx: MaterialToolContext, args: Result): Promise<Result> {
   const { m, buffer, name } = await loadMaterialBytes(ctx, args.materialId);
-  const r = await extractImagesFromFile(buffer, name, { maxImages: 80, pathFilter: typeof args.path === "string" ? args.path : undefined });
+  // Jatah gambar mengikuti batas file bahan (100 MB) agar foto terakhir di DOCX besar tidak terlewat.
+  const r = await extractImagesFromFile(buffer, name, { maxImages: 80, maxTotalBytes: MAX_MATERIAL_BYTES, pathFilter: typeof args.path === "string" ? args.path : undefined });
   ctx.emit(`Mengambil ${r.images.length} gambar dari ${name}`);
   const images: ToolImage[] = [];
   let nextShowFrom: number | undefined;
