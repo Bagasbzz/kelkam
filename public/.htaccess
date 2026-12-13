@@ -1,12 +1,12 @@
 # ============================================================================
-# keluhkampus.my.id — root .htaccess
+# keluhkampus.id — root .htaccess
 # -----------------------------------------------------------------------------
-# Passenger serve Next.js app di: /home/keluhkam/public_html/keluhkampus.my.id/
+# Passenger serve Next.js app di folder keluhkampus.id di bawah public_html
 # (Main Domain DocumentRoot = /public_html/, jd default-nya directory listing.)
 #
-# Fix: rewrite secara INTERNAL semua request dari "/" ke "/keluhkampus.my.id/"
+# Fix: rewrite secara INTERNAL semua request dari "/" ke "/keluhkampus.id/"
 # Tanpa [R] flag = no client redirect = no redirect loop.
-# server.js strip prefix "/keluhkampus.my.id" sebelum pass ke Next.js.
+# server.js strip prefix "/keluhkampus.id" (dan "/keluhkampus.my.id" lama) sebelum pass ke Next.js.
 # ============================================================================
 
 RewriteEngine On
@@ -14,10 +14,11 @@ RewriteEngine On
 # Skip cgi-bin (default cPanel system path, biar ga ganggu)
 RewriteRule ^cgi-bin/ - [L]
 
-# Internal rewrite: /foo -> /keluhkampus.my.id/foo
+# Internal rewrite: /foo -> /keluhkampus.id/foo
 # (Apache ngerjakan rewrite di server side; browser cuma liat URL asli)
-RewriteCond %{REQUEST_URI} !^/?keluhkampus\.my\.id/
-RewriteRule ^(.*)$ /keluhkampus.my.id/$1 [L]
+# 2026-12-13: folder aplikasi pindah ke keluhkampus.id (arahan hosting JKC).
+RewriteCond %{REQUEST_URI} !^/?keluhkampus\.id/
+RewriteRule ^(.*)$ /keluhkampus.id/$1 [L]
 
 # Block akses ke file sensitif (anti kebocoran)
 <FilesMatch "^\.env|^\.env\.|package\.json|package-lock\.json|yarn\.lock|^\.git">
