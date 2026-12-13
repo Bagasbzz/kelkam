@@ -31,7 +31,12 @@ export interface MaterialToolContext {
 
 type Result = Record<string, unknown>;
 
-const VIEW_MAX = 6;
+/**
+ * Gambar per panggilan tool: separuh batas gambar per permintaan AI (8), supaya dua kelompok berturut-turut
+ * masih terlihat utuh. Dengan 6, kelompok pertama terpotong saat kelompok kedua datang dan AI kehilangan
+ * isi sebagian foto (uji 2026-12-13: foto 2 dan 5 dari 10 tidak tersebut).
+ */
+const VIEW_MAX = 4;
 /** Batas file gambar mentah yang masih bisa diperkecil untuk model vision. */
 const VISION_MAX_BYTES = 15 * 1024 * 1024;
 /**
@@ -269,7 +274,7 @@ async function extractMaterialImages(ctx: MaterialToolContext, args: Result): Pr
     daftarGambar: r.images.slice(0, 100).map((img, i) => ({ no: i + 1, path: img.path, ukuranKB: Math.max(1, Math.round(img.bytes.length / 1024)), ...(img.width ? { lebar: img.width, tinggi: img.height } : {}), ...(img.page ? { halaman: img.page } : {}) })),
     ...(r.skipped.length ? { dilewati: r.skipped.slice(0, 15) } : {}),
     ...(images.length ? { gambarDitampilkan: images.length, [TOOL_IMAGES_KEY]: images } : {}),
-    ...(nextShowFrom ? { gambarBerikutnya: `Panggil lagi dengan showFrom=${nextShowFrom} untuk melihat gambar berikutnya.` } : {}),
+    ...(nextShowFrom ? { gambarBerikutnya: `Masih ada gambar lain. Tulis dulu catatan singkat isi tiap gambar yang sedang ditampilkan (gambar lama tidak dikirim ulang ke langkah berikutnya), lalu panggil lagi dengan showFrom=${nextShowFrom}.` } : {}),
     ...(zip ? { zip, catatanZip: "Tautan ZIP tampil otomatis di chat." } : {}),
   };
 }
@@ -364,7 +369,7 @@ export const MATERIAL_TOOL_DEFS = [
     type: "function" as const,
     function: {
       name: "viewMaterialPages",
-      description: "Lihat bahan sebagai gambar: halaman PDF (termasuk PDF scan) atau file gambar, juga yang ada di dalam ZIP (isi path). Maks 6 halaman per panggilan.",
+      description: "Lihat bahan sebagai gambar: halaman PDF (termasuk PDF scan) atau file gambar, juga yang ada di dalam ZIP (isi path). Maks 4 halaman per panggilan.",
       parameters: { type: "object", properties: { materialId: materialIdProp, path: { type: "string" }, pages: { type: "array", items: { type: "number" } }, first: { type: "number" } }, required: ["materialId"] },
     },
   },
@@ -372,7 +377,7 @@ export const MATERIAL_TOOL_DEFS = [
     type: "function" as const,
     function: {
       name: "extractMaterialImages",
-      description: "Ambil gambar dari bahan (screenshot di DOCX/PDF/PPTX, gambar di ZIP). show=true menampilkan maks 6 ke model (showFrom untuk berikutnya). saveZip=true membuat ZIP gambar untuk diunduh user. Path hasilnya dipakai addMaterialFigure.",
+      description: "Ambil gambar dari bahan (screenshot di DOCX/PDF/PPTX, gambar di ZIP). show=true menampilkan maks 4 ke model (showFrom untuk berikutnya). saveZip=true membuat ZIP gambar untuk diunduh user. Path hasilnya dipakai addMaterialFigure.",
       parameters: {
         type: "object",
         properties: { materialId: materialIdProp, path: { type: "string", description: "Filter folder/file di ZIP (opsional)." }, show: { type: "boolean" }, showFrom: { type: "number" }, saveZip: { type: "boolean" }, fileName: { type: "string" } },
