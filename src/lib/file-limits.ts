@@ -22,6 +22,17 @@ export const MAX_FILE_BYTES = 12 * 1024 * 1024;
 export const MAX_FILE_LABEL = `${MAX_FILE_BYTES / 1024 / 1024} MB`;
 
 /**
+ * Bahan AI (Laporan, Presentasi, Diagram): file besar dikirim berpotongan (lihat
+ * src/lib/client/chunked-upload.ts) sehingga tiap request tetap di bawah batas body hosting.
+ * File utuh disimpan di disk, bukan di database.
+ */
+export const MAX_MATERIAL_FILE_BYTES = 100 * 1024 * 1024;
+/** Ukuran satu potongan unggahan; jauh di bawah batas body LiteSpeed (~10–12 MB). */
+export const UPLOAD_CHUNK_BYTES = 6 * 1024 * 1024;
+/** Gambar bahan; di atas 8 MB diperkecil di server sebelum dibaca AI. */
+export const MAX_MATERIAL_IMAGE_BYTES = 15 * 1024 * 1024;
+
+/**
  * Convert bytes → label readable (B / KB / MB).
  */
 export function formatFileSize(bytes: number): string {

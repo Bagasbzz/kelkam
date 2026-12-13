@@ -17,7 +17,8 @@ import {
 } from "@/lib/server/extract-text";
 import { exportZipForUser, MAX_ZIP_OUTPUT_BYTES, safeZipSegment, type ZipItem } from "@/lib/server/tugas/export-zip";
 import { TOOL_IMAGES_KEY, type AgentAttachment, type ToolImage } from "@/lib/server/agent-runs/engine";
-import { toPng } from "@/lib/server/image-convert";
+import { toPng, toVisionImage } from "@/lib/server/image-convert";
+import { MAX_MATERIAL_FILE_BYTES } from "@/lib/file-limits";
 
 export interface MaterialRef { id: string; title: string; fileName?: string; fileId?: string; kind: string }
 
@@ -31,10 +32,25 @@ export interface MaterialToolContext {
 type Result = Record<string, unknown>;
 
 const VIEW_MAX = 6;
-/** Gambar ke model vision dibatasi (base64 menambah ±33%). */
-const VISION_MAX_BYTES = 4 * 1024 * 1024;
+/** Batas file gambar mentah yang masih bisa diperkecil untuk model vision. */
+const VISION_MAX_BYTES = 15 * 1024 * 1024;
+/**
+ * Total gambar (setelah diperkecil) per panggilan tool. Gambar ikut dikirim ulang di setiap langkah
+ * berikutnya; tanpa batas ini permintaan ke provider melewati batas ukuran ("Data terlalu besar").
+ */
+const VISION_BATCH_BYTES = 2.5 * 1024 * 1024;
 /** Batas file bahan yang dimuat ke memori untuk dibuka ulang. */
-const MAX_MATERIAL_BYTES = 60 * 1024 * 1024;
+const MAX_MATERIAL_BYTES = MAX_MATERIAL_FILE_BYTES;
+
+/** Gambar → data URL kecil (JPEG ±1280 px). null bila tidak bisa dibaca. */
+async function visionDataUrl(bytes: Buffer): Promise<{ url: string; size: number } | null> {
+  try {
+    const small = await toVisionImage(bytes);
+    return { url: `data:${small.mime};base64,${small.bytes.toString("base64")}`, size: small.bytes.length };
+  } catch {
+    return null;
+  }
+}
 
 const OFFICE_RE = /\.(docx|pptx|xlsx)$/i;
 
@@ -173,10 +189,10 @@ async function viewMaterialPages(ctx: MaterialToolContext, args: Result): Promis
 
   // Gambar tunggal (file gambar atau gambar di dalam ZIP).
   if (detectImageMime(bytes)) {
-    const png = bytes.length > VISION_MAX_BYTES ? (await toPng(bytes, { maxWidth: 1600 })).bytes : bytes;
-    const mime = png === bytes ? detectImageMime(bytes)! : "image/png";
+    const view = bytes.length <= VISION_MAX_BYTES ? await visionDataUrl(bytes) : null;
+    if (!view) throw new Error(`Gambar ${label} terlalu besar atau rusak sehingga tidak bisa ditampilkan.`);
     ctx.emit(`Melihat gambar ${label}`);
-    return { materialId: m.id, file: label, catatan: "Gambar dikirim di pesan berikutnya.", [TOOL_IMAGES_KEY]: [{ dataUrl: `data:${mime};base64,${png.toString("base64")}`, label }] satisfies ToolImage[] };
+    return { materialId: m.id, file: label, catatan: "Gambar dikirim di pesan berikutnya.", [TOOL_IMAGES_KEY]: [{ dataUrl: view.url, label }] satisfies ToolImage[] };
   }
 
   let pdf: Buffer | null = hasPdfSignature(bytes) ? bytes : null;
@@ -192,11 +208,21 @@ async function viewMaterialPages(ctx: MaterialToolContext, args: Result): Promis
 
   const pages = Array.isArray(args.pages) ? args.pages.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, VIEW_MAX) : undefined;
   const r = await renderPdfPages(pdf, { pages, first: Math.min(Math.max(Number(args.first) || 4, 1), VIEW_MAX), maxPages: VIEW_MAX });
-  ctx.emit(`Membuka ${r.pages.length} halaman ${label} sebagai gambar`);
+  const shown: ToolImage[] = [];
+  const pagesShown: number[] = [];
+  let batch = 0;
+  for (const p of r.pages) {
+    const view = await visionDataUrl(Buffer.from(p.base64, "base64"));
+    if (!view || batch + view.size > VISION_BATCH_BYTES) break;
+    batch += view.size;
+    pagesShown.push(p.page);
+    shown.push({ dataUrl: view.url, label: `${label} hal. ${p.page}` });
+  }
+  ctx.emit(`Membuka ${shown.length} halaman ${label} sebagai gambar`);
   return {
-    materialId: m.id, file: label, totalHalaman: r.total, halamanDitampilkan: r.pages.map((p) => p.page),
+    materialId: m.id, file: label, totalHalaman: r.total, halamanDitampilkan: pagesShown,
     catatan: "Halaman dikirim sebagai gambar di pesan berikutnya. Untuk halaman lain panggil lagi dengan pages=[n,...].",
-    [TOOL_IMAGES_KEY]: r.pages.map((p) => ({ dataUrl: `data:image/png;base64,${p.base64}`, label: `${label} hal. ${p.page}` })) satisfies ToolImage[],
+    [TOOL_IMAGES_KEY]: shown,
   };
 }
 
@@ -210,11 +236,18 @@ async function extractMaterialImages(ctx: MaterialToolContext, args: Result): Pr
   const r = await extractImagesFromFile(buffer, name, { maxImages: 80, pathFilter: typeof args.path === "string" ? args.path : undefined });
   ctx.emit(`Mengambil ${r.images.length} gambar dari ${name}`);
   const images: ToolImage[] = [];
+  let nextShowFrom: number | undefined;
   if (args.show !== false) {
     const start = Math.max((Number(args.showFrom) || 1) - 1, 0);
+    let batch = 0;
     for (const [i, img] of r.images.entries()) {
-      if (i < start || images.length >= VIEW_MAX || img.bytes.length > VISION_MAX_BYTES) continue;
-      images.push({ dataUrl: `data:${img.mime};base64,${img.bytes.toString("base64")}`, label: `gambar ${i + 1} (${img.path})` });
+      if (i < start || img.bytes.length > VISION_MAX_BYTES) continue;
+      if (images.length >= VIEW_MAX) { nextShowFrom = i + 1; break; }
+      const view = await visionDataUrl(img.bytes);
+      if (!view) continue;
+      if (images.length && batch + view.size > VISION_BATCH_BYTES) { nextShowFrom = i + 1; break; }
+      batch += view.size;
+      images.push({ dataUrl: view.url, label: `gambar ${i + 1} (${img.path})` });
     }
   }
   let zip: Result | null = null;
@@ -235,6 +268,7 @@ async function extractMaterialImages(ctx: MaterialToolContext, args: Result): Pr
     daftarGambar: r.images.slice(0, 100).map((img, i) => ({ no: i + 1, path: img.path, ukuranKB: Math.max(1, Math.round(img.bytes.length / 1024)), ...(img.width ? { lebar: img.width, tinggi: img.height } : {}), ...(img.page ? { halaman: img.page } : {}) })),
     ...(r.skipped.length ? { dilewati: r.skipped.slice(0, 15) } : {}),
     ...(images.length ? { gambarDitampilkan: images.length, [TOOL_IMAGES_KEY]: images } : {}),
+    ...(nextShowFrom ? { gambarBerikutnya: `Panggil lagi dengan showFrom=${nextShowFrom} untuk melihat gambar berikutnya.` } : {}),
     ...(zip ? { zip, catatanZip: "Tautan ZIP tampil otomatis di chat." } : {}),
   };
 }

@@ -1,5 +1,6 @@
 /** Klien API proyek Diagram (U2). Tipe dari server diimpor sebagai tipe saja. */
 import { authenticatedFetch } from "@/components/AuthProvider";
+import { uploadAndExtractMaterial } from "@/lib/client/chunked-upload";
 import type { DiagramProjectPayload } from "@/lib/server/diagram/repository";
 import type { DiagramType } from "@/lib/types/diagram";
 
@@ -35,17 +36,13 @@ export const restoreDiagramVersion = async (id: string, diagramId: string, index
 export const removeDiagramMaterial = async (id: string, materialId: string) =>
   (await call<{ project: DiagramProject }>(`${diagramRoot(id)}/materials`, "DELETE", { materialId })).project;
 
-/** Unggah file ke ekstraktor bahan yang sama dengan Laporan/Presentasi, lalu daftarkan ke proyek. */
+/** Unggah file (berpotongan, s.d. 100 MB) ke ekstraktor bahan yang sama dengan Laporan/Presentasi, lalu daftarkan ke proyek. */
 export async function addDiagramMaterial(id: string, file: File) {
-  const form = new FormData();
-  form.append("file", file);
-  const res = await authenticatedFetch("/api/context/extract", { method: "POST", body: form });
-  const data = await res.json().catch(() => null) as { success?: boolean; error?: string; data?: { title: string; fileName: string; kind: string; fileId?: string } } | null;
-  if (!res.ok || !data?.success || !data.data?.fileId) throw new Error(data?.error || `Gagal membaca ${file.name}.`);
+  const data = await uploadAndExtractMaterial(file);
   return (await call<{ project: DiagramProject }>(`${diagramRoot(id)}/materials`, "POST", {
-    fileId: data.data.fileId,
-    title: (data.data.title || file.name).slice(0, 200),
-    fileName: (data.data.fileName || file.name).slice(0, 200),
-    kind: (data.data.kind || "file").slice(0, 40),
+    fileId: data.fileId,
+    title: (data.title || file.name).slice(0, 200),
+    fileName: (data.fileName || file.name).slice(0, 200),
+    kind: (data.kind || "file").slice(0, 40),
   })).project;
 }

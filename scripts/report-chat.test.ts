@@ -67,14 +67,14 @@ test("clipboard screenshots are collected locally while normal text paste is unt
 
 test("staged attachment validation enforces image formats and size before network use", () => {
   const file = (size: number, name = "image.png", type = "image/png") => ({ size, name, type }) as File;
-  assert.equal(attachmentError(file(8 * 1024 * 1024)), null);
-  assert.match(attachmentError(file(8 * 1024 * 1024 + 1))!, /8 MB/);
-  assert.match(attachmentError(file(8 * 1024 * 1024 + 1), true)!, /8 MB/);
+  assert.equal(attachmentError(file(15 * 1024 * 1024)), null);
+  assert.match(attachmentError(file(15 * 1024 * 1024 + 1))!, /15 MB/);
   assert.match(attachmentError(file(0))!, /kosong/);
   assert.match(attachmentError(file(10, "payload.svg", "image/svg+xml"))!, /PNG/);
-  assert.equal(attachmentError(file(12 * 1024 * 1024, "notes.pdf", "application/pdf")), null);
-  assert.match(attachmentError(file(12 * 1024 * 1024 + 1, "notes.pdf", "application/pdf"))!, /12 MB/);
-  assert.equal(attachmentError(file(50 * 1024 * 1024, "project.zip", "application/zip"), true), null);
+  // Berkas besar dikirim berpotongan sehingga batasnya 100 MB untuk semua pengguna.
+  assert.equal(attachmentError(file(100 * 1024 * 1024, "notes.pdf", "application/pdf")), null);
+  assert.match(attachmentError(file(100 * 1024 * 1024 + 1, "notes.pdf", "application/pdf"))!, /100 MB/);
+  assert.equal(attachmentError(file(50 * 1024 * 1024, "project.zip", "application/zip")), null);
   assert.equal(MAX_CHAT_ATTACHMENTS, 10);
 });
 

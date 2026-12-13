@@ -56,6 +56,20 @@ test("author/year matching belongs to the same reference, never a union of names
   assert.doesNotMatch(narrative, /Jones Study/);
 });
 
+test("author lists and trailing punctuation in author names do not create false unmatched citations", () => {
+  // Kasus nyata 2026-12-13: nama penulis berakhiran " -" dan daftar penulis naratif ditandai "tidak cocok".
+  const local = [
+    { id: "maulana", authors: ["Ahmad Tubagus Nabil Maulana -"], year: "2026", title: "Sistem Radar", venue: "Jurnal A", citation: "Maulana, A. T. N. (2026). Sistem Radar." },
+    { id: "roihan", authors: ["Roihan, A.", "Martono, B.", "Adnan, C.", "Badar, D."], year: "2026", title: "Deteksi Objek", venue: "Jurnal B", citation: "Roihan, A., dkk. (2026). Deteksi Objek." },
+  ];
+  const compact = report.compactProject(project("full_report", { references: local }));
+  const audit = report.auditCitations("Penelitian sebelumnya (Maulana, 2026) dan Roihan, Martono, Adnan, dan Badar (2026) serta Roihan et al. (2026).", compact);
+  assert.equal(audit.unmatched.length, 0, audit.unmatched.join("; "));
+  assert.equal(audit.citedNumbers.length, 2);
+  // Nama yang memang tidak ada di referensi tetap ditandai.
+  assert.equal(report.auditCitations("Menurut Putro (2023).", compact).unmatched.length, 1);
+});
+
 test("citation metadata is preserved and incomplete legacy entries are explicitly marked", () => {
   const compact = report.compactProject(project());
   assert.equal(compact.references[0].id, "smith");

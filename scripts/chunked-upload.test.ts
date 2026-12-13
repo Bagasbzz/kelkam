@@ -1,0 +1,125 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test, { type TestContext } from "node:test";
+import JSZip from "jszip";
+import { Document, Packer, Paragraph, TextRun } from "docx";
+import { FileUpload, Prisma } from "@prisma/client";
+import { prisma } from "../src/lib/db/prisma.ts";
+import { appendChunk, cancelChunkedUpload, finishChunkedUpload, startChunkedUpload } from "../src/lib/storage/chunked-upload.ts";
+import { MAX_MATERIAL_FILE_BYTES, UPLOAD_CHUNK_BYTES } from "../src/lib/file-limits.ts";
+import { extractDocx, extractImagesFromFile } from "../src/lib/server/extract-text.ts";
+import { findSectionIndex, sectionWithChildrenEnd } from "../src/lib/server/laporan/assistant.ts";
+
+async function storage(t: TestContext) {
+  const root = await mkdtemp(path.join(tmpdir(), "chunked-upload-"));
+  const previousDir = process.env.UPLOAD_DIR;
+  process.env.UPLOAD_DIR = root;
+  const rows: FileUpload[] = [];
+  const originalLookup = prisma.fileUpload.findUnique;
+  const originalCreate = prisma.fileUpload.create;
+  prisma.fileUpload.findUnique = (async ({ where }: { where: Prisma.FileUploadWhereUniqueInput }) => {
+    const scope = where.ownerId_sha256;
+    return rows.find((row) => (where.id ? row.id === where.id : row.ownerId === scope?.ownerId && row.sha256 === scope?.sha256)) ?? null;
+  }) as unknown as typeof originalLookup;
+  prisma.fileUpload.create = (async ({ data }: { data: Prisma.FileUploadUncheckedCreateInput }) => {
+    const row = { ...data, id: `upload-${rows.length + 1}`, createdAt: new Date() } as FileUpload;
+    rows.push(row);
+    return row;
+  }) as unknown as typeof originalCreate;
+  t.after(async () => {
+    prisma.fileUpload.findUnique = originalLookup;
+    prisma.fileUpload.create = originalCreate;
+    if (previousDir === undefined) delete process.env.UPLOAD_DIR;
+    else process.env.UPLOAD_DIR = previousDir;
+    await rm(root, { recursive: true, force: true });
+  });
+  return { root, rows };
+}
+
+const body = (bytes: Buffer) => new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array(bytes)); c.close(); } });
+
+test("large files arrive in chunks, survive a resent chunk, and land on disk as one upload row", async (t) => {
+  const { root, rows } = await storage(t);
+  const file = Buffer.alloc(UPLOAD_CHUNK_BYTES * 2 + 1234);
+  for (let i = 0; i < file.length; i += 4096) file[i] = i % 251;
+  const started = await startChunkedUpload("owner-a", { name: "laporan.pdf", size: file.length, type: "application/pdf" });
+  assert.equal(started.chunkBytes, UPLOAD_CHUNK_BYTES);
+
+  const first = file.subarray(0, UPLOAD_CHUNK_BYTES);
+  assert.equal((await appendChunk("owner-a", started.uploadId, 0, body(first))).received, UPLOAD_CHUNK_BYTES);
+  // Balasan hilang, browser mengirim ulang potongan yang sama: tidak boleh tergandakan.
+  assert.equal((await appendChunk("owner-a", started.uploadId, 0, body(first))).received, UPLOAD_CHUNK_BYTES);
+  // Potongan melompat ditolak dengan posisi yang benar.
+  await assert.rejects(appendChunk("owner-a", started.uploadId, UPLOAD_CHUNK_BYTES * 2, body(file.subarray(UPLOAD_CHUNK_BYTES * 2))),
+    (error: { status?: number; received?: number }) => error.status === 409 && error.received === UPLOAD_CHUNK_BYTES);
+  // Pengguna lain tidak bisa menulis ke unggahan ini.
+  await assert.rejects(appendChunk("owner-b", started.uploadId, UPLOAD_CHUNK_BYTES, body(file.subarray(UPLOAD_CHUNK_BYTES))), /tidak ditemukan/);
+  // Belum lengkap tidak bisa disatukan.
+  await assert.rejects(finishChunkedUpload("owner-a", started.uploadId), /belum lengkap/);
+
+  await appendChunk("owner-a", started.uploadId, UPLOAD_CHUNK_BYTES, body(file.subarray(UPLOAD_CHUNK_BYTES, UPLOAD_CHUNK_BYTES * 2)));
+  await appendChunk("owner-a", started.uploadId, UPLOAD_CHUNK_BYTES * 2, body(file.subarray(UPLOAD_CHUNK_BYTES * 2)));
+  const saved = await finishChunkedUpload("owner-a", started.uploadId);
+  assert.equal(saved.size, file.length);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].size, file.length);
+  assert.deepEqual(await readFile(saved.filePath), file);
+  // Folder sementara dibersihkan.
+  assert.deepEqual(await readdir(path.join(root, ".chunks", "owner-a")), []);
+});
+
+test("chunked upload rejects oversized, blocked, spoofed, and overlong chunks", async (t) => {
+  await storage(t);
+  await assert.rejects(startChunkedUpload("owner-a", { name: "besar.zip", size: MAX_MATERIAL_FILE_BYTES + 1 }), /maksimal 100 MB/);
+  await assert.rejects(startChunkedUpload("owner-a", { name: "virus.exe", size: 10 }), (e: { status?: number }) => e.status === 415);
+  await assert.rejects(startChunkedUpload("owner-a", { name: ".env", size: 10 }), /rahasia/);
+
+  const fake = await startChunkedUpload("owner-a", { name: "foto.png", size: 20, type: "image/png" });
+  await appendChunk("owner-a", fake.uploadId, 0, body(Buffer.alloc(20, 7)));
+  await assert.rejects(finishChunkedUpload("owner-a", fake.uploadId), (e: { status?: number }) => e.status === 415);
+
+  const small = await startChunkedUpload("owner-a", { name: "a.txt", size: 10, type: "text/plain" });
+  await assert.rejects(appendChunk("owner-a", small.uploadId, 0, body(Buffer.alloc(11, 1))), (e: { status?: number }) => e.status === 413);
+  // Potongan yang ditolak tidak meninggalkan byte; kirim ulang berhasil.
+  assert.equal((await appendChunk("owner-a", small.uploadId, 0, body(Buffer.alloc(10, 1)))).received, 10);
+  await cancelChunkedUpload("owner-a", small.uploadId);
+  await assert.rejects(finishChunkedUpload("owner-a", small.uploadId), /tidak ditemukan/);
+  await assert.rejects(appendChunk("owner-a", "../../etc", 0, body(Buffer.alloc(1))), /tidak ditemukan/);
+});
+
+test("documents full of photos keep their text readable and all photos extractable", async () => {
+  const docx = await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph({ children: [new TextRun("Dokumentasi kegiatan lapangan")] })] }] }));
+  const zip = await JSZip.loadAsync(docx);
+  const png = (fill: number) => {
+    const bytes = Buffer.alloc(10 * 1024 * 1024, fill);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]).copy(bytes);
+    return bytes;
+  };
+  // 3 × 10 MB foto: dulu ditolak "Isi dokumen terlalu besar" dan pengambilan gambar berhenti di 24 MB.
+  for (let i = 1; i <= 3; i++) zip.file(`word/media/foto${i}.png`, png(i), { compression: "STORE" });
+  const big = await zip.generateAsync({ type: "nodebuffer", compression: "STORE" });
+  const text = await extractDocx(big);
+  assert.match(text.content, /Dokumentasi kegiatan lapangan/);
+  const images = await extractImagesFromFile(big, "laporan.docx", { maxImages: 10 });
+  assert.equal(images.images.length, 3, images.skipped.join("; "));
+});
+
+test("section revision spans the chapter with its subsections and matches titles exactly first", () => {
+  const sections = [
+    { title: "BAB I PENDAHULUAN", level: 2, start: 0 },
+    { title: "1.1 Latar Belakang", level: 3, start: 4 },
+    { title: "1.2 Rumusan Masalah", level: 3, start: 9 },
+    { title: "BAB II TINJAUAN PUSTAKA", level: 2, start: 14 },
+    { title: "2.1 Penelitian Terdahulu", level: 3, start: 18 },
+  ];
+  assert.equal(sectionWithChildrenEnd(sections, 0, 30), 14);
+  assert.equal(sectionWithChildrenEnd(sections, 1, 30), 9);
+  assert.equal(sectionWithChildrenEnd(sections, 2, 30), 14);
+  assert.equal(sectionWithChildrenEnd(sections, 4, 30), 30);
+  assert.equal(findSectionIndex(sections, "Rumusan Masalah"), 2);
+  assert.equal(findSectionIndex(sections, "Pendahuluan"), 0);
+  assert.equal(findSectionIndex(sections, "bab ii tinjauan pustaka"), 3);
+  assert.equal(findSectionIndex(sections, "tidak ada"), -1);
+});

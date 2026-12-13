@@ -19,6 +19,8 @@ import { aiClient, AI_MODEL_REVIEW, assertAiConfigured, stripThinking } from "@/
 import { ApiRequestError } from "@/lib/server/request-guards";
 import { DEFAULT_MAX_CHARS, sanitizeText, type ExtractResult } from "@/lib/server/extract-text";
 import { detectImageMime } from "@/lib/security/file-types";
+import { MAX_MATERIAL_IMAGE_BYTES } from "@/lib/file-limits";
+import { toVisionImage } from "@/lib/server/image-convert";
 
 /** Batas gambar yang dikirim ke model vision (base64 ≈ +33%). */
 export const MAX_VISION_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -46,8 +48,21 @@ export function isSupportedImage(buffer: Buffer): boolean {
 }
 
 export async function extractImageText(buffer: Buffer, fileName: string, maxChars = DEFAULT_MAX_CHARS): Promise<ExtractResult> {
-  const mime = detectImageMime(buffer.subarray(0, 16));
+  let mime = detectImageMime(buffer.subarray(0, 16));
   if (!mime) throw new ApiRequestError(415, `Isi "${fileName}" bukan gambar PNG/JPEG/WebP/GIF yang valid.`);
+  if (buffer.byteLength > MAX_MATERIAL_IMAGE_BYTES) {
+    throw new ApiRequestError(413, `Gambar maksimal ${MAX_MATERIAL_IMAGE_BYTES / 1048576} MB. Kompres atau perkecil resolusinya.`);
+  }
+  // Foto besar diperkecil dulu (sisi 2048 px tetap cukup untuk OCR) agar permintaan AI tidak ditolak karena terlalu besar.
+  if (buffer.byteLength > 4 * 1024 * 1024) {
+    try {
+      const small = await toVisionImage(buffer, 2048);
+      buffer = small.bytes;
+      mime = small.mime as typeof mime;
+    } catch {
+      throw new ApiRequestError(415, `Gambar "${fileName}" tidak dapat dibaca. Simpan ulang sebagai PNG atau JPG.`);
+    }
+  }
   if (buffer.byteLength > MAX_VISION_IMAGE_BYTES) {
     throw new ApiRequestError(413, `Gambar maksimal ${MAX_VISION_IMAGE_BYTES / 1048576} MB. Kompres atau perkecil resolusinya.`);
   }

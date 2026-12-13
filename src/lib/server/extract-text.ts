@@ -19,7 +19,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { ApiRequestError } from "@/lib/server/request-guards";
 import { isSensitivePath, redactSensitiveText } from "@/lib/security/redact-secrets";
-import { loadBoundedArchive, readBoundedEntry, type ExpansionBudget } from "./bounded-archive";
+import { isOfficeMediaPath, loadBoundedArchive, readBoundedEntry, type ExpansionBudget } from "./bounded-archive";
 
 export type ExtractKind = "note" | "guide" | "code";
 
@@ -221,9 +221,13 @@ interface FlatEntry {
   bytes(maxBytes?: number): Promise<Buffer>;
 }
 
-async function loadArchiveEntries(buffer: Buffer): Promise<FlatEntry[]> {
+/**
+ * @param expansionLimit total byte yang boleh dibuka dari arsip ini. Teks memakai batas bawaan;
+ *   pengambilan gambar memakai batas totalnya sendiri agar foto dokumentasi tidak berhenti di 24 MB.
+ */
+async function loadArchiveEntries(buffer: Buffer, expansionLimit = MAX_ZIP_UNCOMPRESSED_BYTES): Promise<FlatEntry[]> {
   const zip = await withTimeout(loadBoundedArchive(buffer));
-  const budget: ExpansionBudget = { used: 0, limit: MAX_ZIP_UNCOMPRESSED_BYTES };
+  const budget: ExpansionBudget = { used: 0, limit: Math.max(expansionLimit, MAX_ZIP_UNCOMPRESSED_BYTES) };
   const wrap = (entry: import("jszip").JSZipObject, name: string): FlatEntry => ({
     name,
     declaredSize: declaredUncompressedSize(entry),
@@ -284,7 +288,9 @@ export async function extractDocx(buffer: Buffer, maxChars = DEFAULT_MAX_CHARS):
   // Mammoth has its own unbounded ZIP reader. Feed it only verified STORE data,
   // never the original attacker-controlled compressed entries.
   for (const entry of Object.values(zip.files)) {
-    if (!entry.dir) checked.file(entry.name, await readBoundedEntry(entry, budget));
+    if (entry.dir) continue;
+    // Gambar tidak dibutuhkan untuk teks: diganti file kosong agar DOCX penuh foto tidak membebani memori.
+    checked.file(entry.name, isOfficeMediaPath(entry.name) ? Buffer.alloc(0) : await readBoundedEntry(entry, budget));
   }
   const safeBuffer = await checked.generateAsync({ type: "nodebuffer", compression: "STORE" });
   // A worker needs a real filename, not the module ID emitted by the bundler.
@@ -687,7 +693,8 @@ export async function extractImagesFromFile(buffer: Buffer, fileName: string, op
     // ZIP / DOCX / PPTX / XLSX (semuanya arsip ZIP).
     let entries: FlatEntry[];
     try {
-      entries = await loadArchiveEntries(buf);
+      // Sisa jatah total gambar (+ ruang untuk dokumen bertingkat), bukan batas teks 24 MB.
+      entries = await loadArchiveEntries(buf, maxTotal - totalBytes + MAX_ZIP_UNCOMPRESSED_BYTES);
     } catch {
       state.skipped.push(`${label}: arsip gagal dibuka`);
       return true;

@@ -1320,11 +1320,23 @@ ${wrapUntrusted("Laporan dan referensi", auditData, { maxChars: 80_000, nonce: s
 type CompactReference = CompactProject["references"][number];
 const nameKey = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[\u2018\u2019]/g, "'");
 
+/** Nama belakang satu penulis. Tanda baca/tanda hubung sisa di ujung ("Maulana -") dibuang dulu. */
+function authorSurname(raw: string) {
+  const author = raw.replace(/^[\s\-\u2013\u2014,.;:]+|[\s\-\u2013\u2014,.;:]+$/g, "");
+  if (!author) return "";
+  return author.includes(",") ? author.split(",")[0].trim() : author.split(/\s+/).at(-1) || "";
+}
+
 function citationKey(reference: { authors: string[]; year: string; citation: string }) {
-  const author = reference.authors[0] || "";
-  const surname = author ? (author.includes(",") ? author.split(",")[0].trim() : author.trim().split(/\s+/).at(-1) || "") : (reference.citation.match(/^([\p{L}'\u2019-]+)/u)?.[1] || "");
+  const author = reference.authors.find((name) => authorSurname(name)) || "";
+  const surname = author ? authorSurname(author) : (reference.citation.match(/^([\p{L}'\u2019-]+)/u)?.[1] || "");
   const year = /\b(?:19|20)\d{2}[a-z]?\b/i.exec(reference.year || reference.citation)?.[0] || "";
   return { surname: nameKey(surname), year: year.toLowerCase() };
+}
+
+/** Semua nama belakang penulis referensi (untuk sitasi yang menyebut penulis selain yang pertama). */
+function allSurnames(reference: { authors: string[] }) {
+  return reference.authors.map(authorSurname).filter(Boolean).map(nameKey);
 }
 
 /**
@@ -1340,13 +1352,23 @@ const NOT_AUTHOR = new Set([
 const isAuthorWord = (word: string) => !NOT_AUTHOR.has(nameKey(word)) && !/^\p{Ll}/u.test(word);
 
 function authorYearCitations(markdown: string) {
-  const found: Array<{ surname: string; year: string; label: string }> = [];
+  const found: Array<{ surname: string; year: string; label: string; alt?: string }> = [];
   const item = /(?:^|;\s*)([\p{L}'\u2019-]+)(?:\s+(?:et al\.?|dkk\.?)|\s*(?:&|dan|and)\s*[\p{L}'\u2019-]+)?\s*,?\s*((?:19|20)\d{2}[a-z]?)(?=\s*(?:;|$|,\s*(?:p\.|pp\.|hlm\.)))/giu;
   for (const group of markdown.matchAll(/\(([^()\n]{1,600})\)/g)) {
     for (const match of group[1].matchAll(item)) if (isAuthorWord(match[1])) found.push({ surname: nameKey(match[1]), year: match[2].toLowerCase(), label: `${match[1]}, ${match[2]}` });
   }
   const narrative = /\b([\p{L}'\u2019-]+)(?:\s+(?:et al\.?|dkk\.?)|\s*(?:&|dan|and)\s*[\p{L}'\u2019-]+)?\s*\(((?:19|20)\d{2}[a-z]?)\)/giu;
-  for (const match of markdown.matchAll(narrative)) if (isAuthorWord(match[1])) found.push({ surname: nameKey(match[1]), year: match[2].toLowerCase(), label: `${match[1]}, ${match[2]}` });
+  // Daftar penulis naratif "Roihan, Martono, Adnan, dan Badar (2026)": regex di atas hanya menangkap
+  // penulis terakhir; yang menentukan sitasi adalah penulis pertama di daftar itu.
+  const listBefore = /((?:\p{Lu}[\p{L}'\u2019-]*\s*,\s*)+(?:(?:dan|and|&)\s+)?)$/u;
+  for (const match of markdown.matchAll(narrative)) {
+    const last = match[1];
+    const list = listBefore.exec(markdown.slice(Math.max(0, (match.index ?? 0) - 300), match.index ?? 0));
+    const first = list?.[1].split(",")[0].trim();
+    // Penulis pertama dipakai; nama terakhir disimpan sebagai cadangan (daftar bisa saja bukan nama penulis).
+    const surname = first && isAuthorWord(first) ? first : last;
+    if (isAuthorWord(surname)) found.push({ surname: nameKey(surname), year: match[2].toLowerCase(), label: `${surname}, ${match[2]}`, ...(surname !== last && isAuthorWord(last) ? { alt: nameKey(last) } : {}) });
+  }
   return found;
 }
 
@@ -1367,7 +1389,7 @@ export function citationInstructions(compact: CompactProject) {
   if (!compact.intent.citations.inline) return "Jangan menambah sitasi in-text; jangan mengarang sumber.";
   return isNumericStyle(compact)
     ? `Gaya ${compact.citationStyle}: gunakan [number] dari field number referensi, nomor GLOBAL tetap di semua bagian/audit (bukan urutan referensi hasil pemilihan per bab). Jangan menomori ulang atau memakai (Nama, Tahun).`
-    : `Gaya ${compact.citationStyle || "APA"}: gunakan (Nama, Tahun) atau Nama (Tahun), pertahankan suffix tahun a/b bila tersedia. Hanya sumber pada referensi yang boleh dikutip, jangan mengarang metadata.`;
+    : `Gaya ${compact.citationStyle || "APA"}: gunakan (Nama, Tahun) atau Nama (Tahun) dengan Nama = nama belakang penulis PERTAMA; 3 penulis atau lebih ditulis "Nama et al." (contoh: Roihan et al. (2026)), jangan menyebut semua nama penulis. Pertahankan suffix tahun a/b bila tersedia. Hanya sumber pada referensi yang boleh dikutip, jangan mengarang metadata.`;
 }
 
 function referenceEntry(reference: CompactReference, compact: CompactProject) {
@@ -1442,7 +1464,12 @@ export function auditCitations(markdown: string, compact: CompactProject) {
     for (const citation of authorYearCitations(markdown)) unmatched.add(`${citation.label} (gaya numerik diharapkan)`);
   } else {
     for (const citation of authorYearCitations(markdown)) {
-      const matches = compact.references.filter((reference) => { const key = citationKey(reference); return key.surname === citation.surname && key.year === citation.year; });
+      let matches = compact.references.filter((reference) => { const key = citationKey(reference); return key.surname === citation.surname && key.year === citation.year; });
+      // Penulis disebut bukan yang pertama (mis. hanya nama terakhir dari daftar): cocokkan ke penulis mana pun.
+      if (!matches.length) {
+        const names = [citation.surname, ...(citation.alt ? [citation.alt] : [])];
+        matches = compact.references.filter((reference) => citationKey(reference).year === citation.year && allSurnames(reference).some((name) => names.includes(name)));
+      }
       if (matches.length === 1) citedNumbers.add(matches[0].number);
       else {
         // Sitasi tanpa akhiran untuk referensi yang sudah diberi a/b otomatis: tunjukkan akhiran yang tersedia.

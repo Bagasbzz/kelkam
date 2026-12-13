@@ -17,7 +17,7 @@ import { startImageJob, listImageJobs } from "@/lib/server/image-jobs";
 import { findVerifiedSources, JOURNAL_REQUIREMENT_LABEL, type JournalRequirement, type SourceKind, type VerifiedSource } from "@/lib/references/find-sources";
 import { enrichSourcesWithFullText } from "@/lib/references/fetch-fulltext";
 import { startReportJob, getReportJob, extractDiagramArtifacts, type ReportJob, type ReportDiagramArtifact } from "@/lib/report/report-jobs";
-import { assembleReport, compactProject, generateChapter, summarizeChapter } from "@/lib/report/generate-report";
+import { assembleReport, compactProject, generateChapter, summarizeChapter, type ChapterInput } from "@/lib/report/generate-report";
 import { diagramToSvg, summarizeDiagram } from "@/lib/uml/render-svg";
 import { resolveLaneWidth } from "@/lib/uml/theme";
 import type { DiagramEdge, DiagramNode } from "@/lib/types/diagram";
@@ -543,7 +543,7 @@ const TOOL_DEFS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     type: "function",
     function: {
       name: "reviseSection",
-      description: "Tulis ulang satu bagian draft (berdasarkan judul heading) sesuai instruksi. Hanya saat stage=drafted.",
+      description: "Tulis ulang satu bagian draft (berdasarkan judul heading) sesuai instruksi. Judul bab (##) mengganti seluruh bab beserta subbabnya; judul subbab (###, mis. '3.2 Perancangan') hanya mengganti subbab itu. Untuk perubahan kecil, pilih subbab agar bagian lain tidak ikut berubah. Penomoran bab/subbab di DOCX dibuat otomatis oleh ekspor dan sudah benar. Hanya saat stage=drafted.",
       parameters: { type: "object", properties: { sectionTitle: { type: "string" }, instruction: { type: "string" } }, required: ["sectionTitle", "instruction"] },
     },
   },
@@ -646,13 +646,33 @@ async function persist(state: SessionState) {
 
 function splitSections(markdown: string) {
   const lines = markdown.split("\n");
-  const sections: { title: string; start: number; end: number }[] = [];
+  const sections: { title: string; level: number; start: number; end: number }[] = [];
   lines.forEach((line, i) => {
     const m = /^(#{1,3})\s+(.+)$/.exec(line);
-    if (m) sections.push({ title: m[2].trim(), start: i, end: lines.length });
+    if (m) sections.push({ title: m[2].trim(), level: m[1].length, start: i, end: lines.length });
   });
   sections.forEach((s, i) => { if (sections[i + 1]) s.end = sections[i + 1].start; });
   return { lines, sections };
+}
+
+/**
+ * Batas penuh sebuah bagian: sampai heading berikutnya yang levelnya sama atau lebih tinggi.
+ * (splitSections berhenti di heading apa pun; untuk revisi bab, subbab harus ikut terganti.)
+ */
+export function sectionWithChildrenEnd(sections: { level: number; start: number }[], idx: number, totalLines: number) {
+  const level = sections[idx].level;
+  const next = sections.slice(idx + 1).find((s) => s.level <= level);
+  return next ? next.start : totalLines;
+}
+
+/** Cari bagian: judul persis dulu (tanpa nomor), baru kecocokan sebagian. */
+export function findSectionIndex(sections: { title: string }[], wanted: string) {
+  const norm = (s: string) => s.toLowerCase().replace(/^(bab\s+[ivxlcdm\d]+\s*[.:-]?\s*|\d+(\.\d+)*\.?\s+)/i, "").trim();
+  const target = wanted.trim().toLowerCase();
+  if (!target) return -1;
+  const exact = sections.findIndex((s) => s.title.toLowerCase() === target || norm(s.title) === norm(target));
+  if (exact >= 0) return exact;
+  return sections.findIndex((s) => s.title.toLowerCase().includes(target) || target.includes(s.title.toLowerCase()));
 }
 
 /**
@@ -837,30 +857,64 @@ async function runTool(state: SessionState, name: string, args: Record<string, u
     }
     case "reviseSection": {
       if (!state.draft) return { error: "Belum ada draft." };
-      const target = asStr(args.sectionTitle, 200).toLowerCase();
       const instruction = asStr(args.instruction, 1500);
       const { lines, sections } = splitSections(state.draft);
-      const idx = sections.findIndex((s) => s.title.toLowerCase().includes(target) || target.includes(s.title.toLowerCase()));
+      const idx = findSectionIndex(sections, asStr(args.sectionTitle, 200));
       if (idx < 0) return { error: `Bagian "${args.sectionTitle}" tidak ditemukan. Bagian yang ada: ${sections.map((s) => s.title).slice(0, 30).join(" | ")}` };
       const sec = sections[idx];
-      const original = lines.slice(sec.start, sec.end).join("\n");
+      // Bab (##) diganti beserta seluruh subbabnya; subbab (###) diganti sampai subbab berikutnya.
+      // Dulu bagian berhenti di heading apa pun sehingga subbab lama tertinggal dan muncul dobel.
+      const end = sectionWithChildrenEnd(sections, idx, lines.length);
+      const original = lines.slice(sec.start, end).join("\n");
+      if (sec.level <= 2 && original.length > 14_000) {
+        // Bab panjang tidak ditulis ulang sekaligus: AI hanya bisa membaca sebagian versi lama sehingga isi bisa hilang.
+        const subs = sections.filter((s) => s.level === 3 && s.start > sec.start && s.start < end).map((s) => s.title);
+        if (subs.length) return { error: `Bab "${sec.title}" terlalu panjang untuk ditulis ulang sekaligus. Revisi per subbab dengan reviseSection memakai judul subbab: ${subs.slice(0, 20).join(" | ")}` };
+      }
+      // Nomor bab = urutan di antara heading ## (bukan urutan semua heading, yang menghasilkan "27.1").
+      const chapters = sections.filter((s) => s.level <= 2);
+      const parent = sec.level <= 2 ? sec : [...sections.slice(0, idx)].reverse().find((s) => s.level <= 2);
+      const chapterIdx = parent ? Math.max(0, chapters.indexOf(parent)) : 0;
       const payload = await buildProjectPayload({ id: state.id, ownerId: state.ownerId, brief: state.brief, plan: state.plan ?? { outline: [], diagrams: [], tables: [], figures: [], sourceQueries: [] }, sources: state.sources, materials: state.materials });
-      const planSec = state.plan?.outline.find((s) => s.title.toLowerCase() === sec.title.toLowerCase());
+      const planSec = state.plan?.outline.find((s) => s.title.toLowerCase() === (parent ?? sec).title.toLowerCase());
       // Placeholder gambar yang sudah ada di bagian ini harus dipertahankan.
       const keepPlaceholders = original.match(/\[Gambar:[^\]]+\]/g) || [];
       emit(`Menulis ulang bagian "${sec.title}"…`);
+      const revisionPurpose = `${planSec?.purpose || ""}\n\nINSTRUKSI REVISI USER: ${instruction}\n\n${keepPlaceholders.length ? `PLACEHOLDER GAMBAR WAJIB DIPERTAHANKAN PERSIS: ${keepPlaceholders.join(" | ")}\n\n` : ""}VERSI SEBELUMNYA (perbaiki, jangan ulang kesalahan; pertahankan data yang sudah diisi pengguna):\n${original.slice(0, 12000)}`;
+      let part: ChapterInput["part"];
+      if (sec.level === 3 && parent) {
+        // Subbab: ditulis sebagai satu bagian bab dengan heading ### bernomor bab induk, tanpa heading ## baru.
+        const parentIdx = sections.indexOf(parent);
+        const parentEnd = sectionWithChildrenEnd(sections, parentIdx, lines.length);
+        const siblings = sections.filter((s, i) => s.level === 3 && i > parentIdx && s.start < parentEnd);
+        const position = Math.max(0, siblings.indexOf(sec));
+        const subNumber = Number(/^\d+\.(\d+)/.exec(sec.title)?.[1]) || position + 1;
+        const words = original.split(/\s+/).filter(Boolean).length;
+        part = {
+          number: position + 1,
+          count: position + (position === siblings.length - 1 ? 2 : 3),
+          heading: sec.title.replace(/^\d+(\.\d+)*\.?\s+/, ""),
+          subNumber,
+          targetWords: Math.max(300, words),
+          previousTail: lines.slice(Math.max(0, sec.start - 40), sec.start).join("\n").slice(-1500),
+        };
+      }
       const out = await generateChapter(payload, {
-        index: idx,
-        total: sections.length,
-        section: { id: planSec?.id, title: sec.title, purpose: `${planSec?.purpose || ""}\n\nINSTRUKSI REVISI USER: ${instruction}\n\n${keepPlaceholders.length ? `PLACEHOLDER GAMBAR WAJIB DIPERTAHANKAN PERSIS: ${keepPlaceholders.join(" | ")}\n\n` : ""}VERSI SEBELUMNYA (perbaiki, jangan ulang kesalahan):\n${original.slice(0, 6000)}`, requiredDiagrams: planSec?.requiredDiagrams || [] },
-        previousSummaries: sections.slice(Math.max(0, idx - 3), idx).map((s) => summarizeChapter(lines.slice(s.start, s.end).join("\n"))),
+        index: chapterIdx,
+        total: Math.max(chapters.length, 1),
+        section: { id: planSec?.id, title: (parent ?? sec).title, purpose: revisionPurpose, requiredDiagrams: part ? [] : planSec?.requiredDiagrams || [] },
+        part,
+        previousSummaries: chapters.slice(Math.max(0, chapterIdx - 3), chapterIdx).map((c) => {
+          const ci = sections.indexOf(c);
+          return summarizeChapter(lines.slice(c.start, sectionWithChildrenEnd(sections, ci, lines.length)).join("\n"));
+        }),
         mode: "lengkap",
       });
       if (out.source !== "ai") return { error: "AI gagal merevisi; coba lagi." };
       let revised = out.content.trim();
       const lost = keepPlaceholders.filter((p) => !revised.includes(p));
       if (lost.length) revised = `${revised}\n\n${lost.join("\n\n")}`;
-      const next = [...lines.slice(0, sec.start), revised, ...lines.slice(sec.end)].join("\n");
+      const next = [...lines.slice(0, sec.start), revised, "", ...lines.slice(end)].join("\n");
       state.draft = next;
       await persist(state);
       events.push(`Bagian "${sec.title}" direvisi`);

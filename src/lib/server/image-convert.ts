@@ -202,3 +202,31 @@ export async function toPng(input: Buffer, options: { maxWidth?: number; maxByte
   ctx.drawImage(img, 0, 0, width, height);
   return { bytes: await canvas.encode("png"), width, height };
 }
+
+/** Sisi terpanjang gambar yang dikirim ke model vision; cukup untuk membaca teks layar. */
+export const VISION_MAX_SIDE = 1280;
+
+/**
+ * Perkecil gambar untuk model vision: JPEG kualitas 80, sisi terpanjang `maxSide`.
+ * Foto ponsel 4–8 MB menjadi ±150–300 KB sehingga banyak gambar muat dalam satu permintaan AI.
+ * Gambar yang sudah kecil (≤ maxSide dan ≤ 400 KB) dikembalikan apa adanya.
+ */
+export async function toVisionImage(input: Buffer, maxSide = VISION_MAX_SIDE): Promise<{ bytes: Buffer; mime: string; width: number; height: number }> {
+  const header = inspectImage(input);
+  if (Math.max(header.width, header.height) <= maxSide && input.length <= 400 * 1024 && header.mime !== "image/gif") {
+    return { bytes: input, mime: header.mime, width: header.width, height: header.height };
+  }
+  const { createCanvas, loadImage } = await import("@napi-rs/canvas");
+  const img = await loadImage(input);
+  checkDimensions(img.width, img.height);
+  if (img.width !== header.width || img.height !== header.height) throw new Error("Dimensi gambar tidak cocok dengan header.");
+  const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+  const width = Math.max(1, Math.round(img.width * scale));
+  const height = Math.max(1, Math.round(img.height * scale));
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+  return { bytes: await canvas.encode("jpeg", 80), mime: "image/jpeg", width, height };
+}

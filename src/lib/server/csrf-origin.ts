@@ -19,9 +19,17 @@ function configuredOrigin(): string {
  * used to derive a trusted origin.
  */
 export function assertSameOriginJsonRequest(req: Request): void {
+  assertSameOriginRequest(req);
+  const contentType = req.headers.get("content-type");
+  if (!contentType || !JSON_CONTENT_TYPE_RE.test(contentType)) {
+    throw new ApiRequestError(415, "Permintaan harus menggunakan JSON.");
+  }
+}
+
+/** Same-origin check without the JSON requirement (raw binary bodies such as upload chunks). */
+export function assertSameOriginRequest(req: Request): void {
   const origin = req.headers.get("origin");
   const fetchSite = req.headers.get("sec-fetch-site");
-  const contentType = req.headers.get("content-type");
 
   let expectedOrigin = configuredOrigin();
   if (process.env.NODE_ENV !== "production" && !process.env.AUTH_ORIGIN && !process.env.NEXT_PUBLIC_SITE_URL) {
@@ -37,8 +45,5 @@ export function assertSameOriginJsonRequest(req: Request): void {
   }
   if (fetchSite && fetchSite !== "same-origin") {
     throw new ApiRequestError(403, "Permintaan lintas situs ditolak.");
-  }
-  if (!contentType || !JSON_CONTENT_TYPE_RE.test(contentType)) {
-    throw new ApiRequestError(415, "Permintaan harus menggunakan JSON.");
   }
 }

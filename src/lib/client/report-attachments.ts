@@ -1,4 +1,4 @@
-import { MAX_FILE_BYTES } from "../file-limits";
+import { MAX_MATERIAL_FILE_BYTES, MAX_MATERIAL_IMAGE_BYTES } from "../file-limits";
 
 export const MAX_CHAT_ATTACHMENTS = 10;
 /**
@@ -28,10 +28,11 @@ export function clipboardFiles(clipboard: Pick<DataTransfer, "items">): File[] {
     .filter((file): file is File => file !== null);
 }
 
-export function attachmentError(file: File, admin = false): string | null {
+export function attachmentError(file: File): string | null {
   const image = file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|svg|bmp|heic)$/i.test(file.name);
   if (image && !IMAGE_TYPES.has(file.type)) return "Gunakan gambar PNG, JPG, WebP, atau GIF.";
-  const limit = image ? 8 * 1024 * 1024 : admin ? 50 * 1024 * 1024 : MAX_FILE_BYTES;
+  // File besar dikirim berpotongan (chunked-upload.ts), jadi batasnya bukan lagi batas body server.
+  const limit = image ? MAX_MATERIAL_IMAGE_BYTES : MAX_MATERIAL_FILE_BYTES;
   if (!file.size) return "Berkas kosong tidak dapat dilampirkan.";
   if (file.size > limit) return `Ukuran ${image ? "gambar" : "berkas"} maksimal ${Math.round(limit / 1048576)} MB.`;
   return null;

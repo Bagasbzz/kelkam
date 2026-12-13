@@ -5,6 +5,16 @@ import { ApiRequestError } from "./request-guards";
 export const MAX_ARCHIVE_BYTES = 24 * 1024 * 1024;
 const MAX_ARCHIVE_RATIO = 80;
 const MAX_ARCHIVE_ENTRIES = 65_535;
+/** Satu gambar di folder media dokumen Office. */
+const MAX_OFFICE_MEDIA_ENTRY_BYTES = 40 * 1024 * 1024;
+
+/**
+ * Gambar/video yang tertanam di DOCX/PPTX/XLSX. Tidak dibaca untuk teks, jadi tidak dihitung ke batas
+ * isi dokumen: laporan berisi puluhan foto dokumentasi (50–100 MB) tetap bisa dibaca teksnya.
+ */
+export function isOfficeMediaPath(name: string) {
+  return /^(word|ppt|xl)\/(media|embeddings)\//i.test(name);
+}
 
 export interface ExpansionBudget {
   used: number;
@@ -41,13 +51,16 @@ export async function loadBoundedArchive(buffer: Buffer, office = false): Promis
   const entries = Object.values(zip.files);
   if (entries.length > MAX_ARCHIVE_ENTRIES) throw new ApiRequestError(413, "Arsip berisi terlalu banyak file.");
   let all = 0;
+  let content = 0;
   let visible = 0;
   for (const entry of entries) {
     if (entry.dir) continue;
     const size = archiveEntrySize(entry);
     all += size;
     if (office) {
-      if (++visible > 8_000 || size > MAX_ARCHIVE_BYTES || all > MAX_ARCHIVE_BYTES) {
+      const media = isOfficeMediaPath(entry.name);
+      if (!media) content += size;
+      if (++visible > 8_000 || size > (media ? MAX_OFFICE_MEDIA_ENTRY_BYTES : MAX_ARCHIVE_BYTES) || content > MAX_ARCHIVE_BYTES) {
         throw new ApiRequestError(413, "Isi dokumen terlalu besar untuk dibaca.");
       }
       const original = (entry as JSZip.JSZipObject & { unsafeOriginalName?: string }).unsafeOriginalName ?? entry.name;

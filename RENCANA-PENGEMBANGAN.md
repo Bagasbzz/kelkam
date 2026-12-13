@@ -63,7 +63,7 @@ Terakhir diperbarui: 2026-12-02
 | K7 | Analitik | Tabel milik sendiri dulu (bukan GA/Plausible). | Disetujui |
 | K8 | Proses AI saat maintenance | **Dijeda**, bukan dibiarkan selesai. | Disetujui |
 | K9 | Pembayaran premium | **Manual**: QRIS → pengguna unggah bukti bayar → bisa chat WA pemilik → pemilik verifikasi & aktifkan manual. Belum pakai payment gateway. | Disetujui (arah) |
-| K10 | Akun lama tanpa verifikasi email | Usulan: tidak dipaksa verifikasi. Login Google pertama dengan email sama → akun ditautkan, sesi lama dicabut, sandi lama wajib diatur ulang. | Menunggu konfirmasi |
+| K10 | Akun lama tanpa verifikasi email | **Keputusan final 2026-12-13** (lebih sederhana dari usulan awal): login lama yang belum verifikasi email akan diminta OTP email di login berikutnya (bukan dipaksa ganti email/daftar ulang). Login Google pertama dengan email sama → akun **ditautkan otomatis**, TANPA cabut sesi lama dan TANPA paksa reset sandi (beda dari usulan awal). Lihat bagian 39. | Selesai dikerjakan 2026-12-13 |
 | K11 | Subdomain admin | **Pakai subdomain khusus super admin** (keputusan pemilik 2026-11-10) untuk mengurus Tugas dan seluruh sistem (analitik, akun, maintenance), terpisah dari admin Tugas `/tugas/admin694` (admin course/pengajar). Dikerjakan bersama Tahap 1 (role) dan Tahap 4 (dashboard). | Disetujui |
 | K12 | Anggaran rem darurat AI | Default sementara 200 juta unit, 20.000 panggilan, 300 gambar per hari untuk seluruh situs (bisa diubah via env). | Sementara, perlu konfirmasi |
 | K13 | Jenis sumber Laporan | Tambah: buku & bab buku, skripsi/tesis/preprint, dokumen resmi/regulasi, artikel web/berita tepercaya (selain jurnal/prosiding). Tiap jenis punya verifikasi sendiri (DOI, ISBN, domain tepercaya). | Disetujui 2026-11-09 |
@@ -98,9 +98,9 @@ Terakhir diperbarui: 2026-12-02
   super admin setujui/tolak di dashboard → masa aktif berjalan.
 
 ### B. Login Google
-- OAuth/OpenID: Google mengembalikan email terverifikasi + `sub`; simpan di tabel `auth_accounts`; sesi tetap memakai cookie yang ada.
-- Tidak butuh email berdomain keluhkampus. Butuh: project Google Cloud, domain terverifikasi, **halaman kebijakan privasi & syarat layanan** (belum ada).
-- Email berdomain hanya perlu untuk email sistem (reset sandi, notifikasi): cukup layanan pengirim (SMTP hosting/Resend/Brevo/SES), tidak wajib Google Workspace.
+- **Selesai dikerjakan 2026-12-13, lihat bagian 39.** OAuth/OpenID: Google mengembalikan email terverifikasi + `sub`; disimpan di tabel `auth_accounts`; sesi tetap memakai cookie yang ada.
+- Tidak butuh email berdomain keluhkampus. Halaman kebijakan privasi & syarat layanan sudah dibuat (`/privasi`, `/ketentuan`).
+- Email sistem (OTP verifikasi) dikirim lewat Resend, dari domain `keluhkampus.my.id` yang sudah ada.
 
 ### C. Analitik
 - Definisi: **kunjungan** = halaman dibuka (termasuk tamu) · **login** = peristiwa masuk · **aktif** = akun yang memakai tool
@@ -131,7 +131,7 @@ Terakhir diperbarui: 2026-12-02
 | 4 | Dashboard analitik ringkasan + detail pengguna | ✅ 2026-11-11 (bagian 22): tren 30 hari, retensi, online, /superadmin/pengguna + detail |
 | 5 | Mesin kuota di DB (posisi mati) | ✅ 2026-11-11 dalam bentuk batas biaya rupiah (bagian 21), posisi mati sampai diaktifkan di panel |
 | 6 | Paket premium + pembayaran manual QRIS (posisi mati) | Belum mulai |
-| 7 | Halaman kebijakan privasi & syarat layanan, lalu login Google (+ layanan email bila perlu) | Belum mulai |
+| 7 | Halaman kebijakan privasi & syarat layanan, lalu login Google (+ layanan email bila perlu) | ✅ 2026-12-13 (bagian 39): OTP email asli via Resend + login Google |
 
 ## 6. Pertanyaan terbuka untuk pemilik
 1. K3: satuan kuota yang paling mudah dipahami pengguna (perlu contoh konkret saat dibahas).
@@ -2040,3 +2040,195 @@ termasuk test ERD padat baru. Tidak ada regresi pada 15 contoh cetak yang sudah 
 **Catatan:** browser belum diuji langsung di mesin ini (DB lokal tidak jalan); hasil diverifikasi lewat test
 otomatis (audit kerapian yang sama persis dipakai editor & cetak) dan pembacaan kode. Pemilik yang mengonfirmasi
 tampilan akhir setelah deploy.
+
+## 39. Verifikasi email OTP (Resend) + Login Google (permintaan pemilik 2026-12-13, SELESAI DIKERJAKAN)
+
+Permintaan pemilik: OTP email asli (bukan placeholder) + login Google, dengan syarat akun lama cukup verifikasi
+OTP ke email lama (tidak disuruh ganti email/daftar ulang). Mengerjakan Tahap 7 dan K10 (lihat bagian 3, 5).
+
+**Keputusan pemilik 2026-12-13:**
+- Email OTP dikirim lewat **Resend**.
+- Google OAuth Client ID/Secret **belum dibuat** saat kode ini ditulis — pemilik perlu bikin sendiri di Google
+  Cloud Console dan mengisi env `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` di server.
+- Domain tetap **keluhkampus.my.id** dulu (rencana beli `keluhkampus.id` terpisah, tidak menghambat fitur ini).
+- Login Google dengan email yang sama dengan akun manual lama → **ditautkan otomatis**, tanpa cabut sesi lama
+  atau paksa reset sandi (K10, versi lebih sederhana dari usulan awal).
+- Halaman `/privasi` dan `/ketentuan` dibuat sebagai draf (wajib ada link-nya di consent screen Google OAuth).
+
+**Skema database** (`database-hotfix-2026-12-13-email-auth.sql`, WAJIB dijalankan bareng deploy kode ini —
+tanpa kolom `email_verified_at`, register/login akan error):
+- `users.password_hash` jadi nullable (akun Google-only tidak punya password).
+- `users` tambah `email_verified_at` (null = belum verifikasi, termasuk semua akun lama otomatis).
+- Tabel baru `auth_accounts` (tautan provider OAuth → user) dan `email_otps` (kode OTP di-hash, TTL 10 menit,
+  maks. 5 percobaan salah).
+
+**Alur:**
+- Register baru: user dibuat dulu (`email_verified_at` masih null), OTP dikirim, sesi BELUM dibuat sampai OTP
+  benar (`POST /api/auth/verify-otp`).
+- Login lama yang `email_verified_at` masih null (akun sebelum fitur ini ada): begitu password benar, server
+  otomatis kirim OTP ke email yang sama dan minta verifikasi dulu — sesuai permintaan "tinggal verifikasi OTP
+  email lamanya", tanpa ganti email atau daftar ulang.
+- Login Google (`/api/auth/google/start` → `/api/auth/google/callback`): server-side redirect classic OAuth2
+  (bukan Google JS SDK, supaya tidak perlu ubah CSP). `id_token` diverifikasi lewat JWKS Google pakai `jose`
+  (dependency yang sudah ada, tidak nambah library baru). Email dari Google yang cocok dengan akun lama →
+  ditautkan otomatis dan `email_verified_at` diisi (Google sudah memverifikasi emailnya).
+
+**Berkas baru:** `src/lib/server/email.ts`, `src/lib/server/email-otp.ts`, `src/app/api/auth/verify-otp/route.ts`,
+`src/app/api/auth/resend-otp/route.ts`, `src/app/api/auth/google/start/route.ts`,
+`src/app/api/auth/google/callback/route.ts`, `src/app/privasi/page.tsx`, `src/app/ketentuan/page.tsx`,
+`scripts/email-otp.test.ts`. Berkas diubah: `prisma/schema.prisma`, `src/lib/server/auth.ts` (`verifyPassword`
+terima hash null), `src/lib/server/analytics.ts` (`recordLogin` tambah method `"otp"`),
+`src/app/api/auth/{register,login}/route.ts`, `src/components/AuthProvider.tsx`, `src/app/login/page.tsx`
+(tambah mode OTP + tombol "Masuk dengan Google"), `DEPLOYMENT.md` (env var baru).
+
+**Verifikasi:** `npx prisma validate`/`generate` lolos, `scripts/email-otp.test.ts` (5 test baru: kode ter-hash,
+rate limit kirim ulang, kode salah/expired/habis percobaan, kode benar sekali pakai) + seluruh suite
+`scripts/security-auth.test.ts` tetap lolos, `tsc --noEmit` bersih, `eslint` bersih di semua berkas yang
+disentuh. Login Google tidak bisa diuji otomatis end-to-end (butuh akun Google asli) — diverifikasi manual oleh
+pemilik setelah `GOOGLE_CLIENT_ID`/`SECRET` diisi di server.
+
+**Yang masih perlu pemilik lakukan (bukan bagian kode):**
+1. Daftar Resend, verifikasi domain `keluhkampus.my.id` (3 DNS record di cPanel Zone Editor), ambil API key.
+2. Buat project Google Cloud Console → OAuth consent screen (isi link `/privasi` dan `/ketentuan`) → Credentials
+   → OAuth Client ID (Web) → redirect URI `https://keluhkampus.my.id/api/auth/google/callback`.
+3. Isi env server: `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (lihat `DEPLOYMENT.md`).
+4. Jalankan `database-hotfix-2026-12-13-email-auth.sql` di phpPgAdmin **bareng** deploy kode ini, bukan belakangan.
+
+## 40. Log progres 2026-12-13 (tambahan untuk bagian 7)
+
+### 2026-12-13
+- Verifikasi email OTP asli (Resend) + login Google selesai dikerjakan, lihat bagian 39 untuk detail lengkap.
+  Belum di-commit/push — menunggu pemilik minta.
+- **Status ditahan (keputusan pemilik 2026-12-13):** kode OTP + Google login **jangan di-commit dulu**. Pemilik
+  belum siap mengisi data/env (akun Resend, Google OAuth Client ID/Secret, env server, hotfix SQL). Perubahan
+  tetap tinggal sebagai berkas belum di-commit di working tree `main` — hati-hati saat commit pekerjaan lain:
+  jangan ikut menyertakan berkas fitur ini (lihat daftar berkas di bagian 39).
+- **Domain `keluhkampus.id` sudah dibeli pemilik**, tinggal disambungkan. Saat fitur ini diaktifkan, pakai domain
+  final yang dipakai saat itu: verifikasi domain itu di Resend, isi `EMAIL_FROM` dengan alamat di domain itu,
+  `AUTH_ORIGIN`/`NEXT_PUBLIC_SITE_URL` ke domain itu, dan redirect URI Google ke
+  `https://<domain>/api/auth/google/callback`. Kode tidak perlu diubah (cadangan bawaan di kode masih
+  `keluhkampus.my.id`, hanya dipakai kalau env kosong).
+- Cek status proyek: `npm test` penuh sempat gagal 1 tes (`security-request.test.ts`, daftar dependensi route
+  login/register belum memuat `@/lib/server/email-otp`). Daftar diperbarui (ikut berkas fitur OTP, belum di-commit);
+  sekarang 444/444 lulus.
+- Cek ulang status Presentasi (pemilik merasa P4–P6 dan Fase 3 sudah dikerjakan; dicek di kode, tidak diubah):
+  - P4: **akar masalah gagal sudah diperbaiki di bagian 34** (bug Zod `deckAuditRound`, bukan gangguan provider).
+    Kandidat hemat yang belum: `COMMIT_TOOL` masih dikirim di setiap langkah chat (`assistant.ts:54`) walau ditolak.
+  - P5: **belum**. Banner error masih tombol "Muat ulang hasil" (`PresentationWorkspace.tsx:368`), status antre masih
+    "Antre, melanjutkan…" (`agent-run.ts:176`), belum ada tombol "Coba lagi" yang melanjutkan run.
+  - P6: tes XML animasi ada (`presentation-motion.test.ts`), uji di PowerPoint asli belum tercatat.
+  - Fase 3: **sebagian besar sudah ada**. AI mengusulkan 2–5 gambar per deck (`setPlan.images`, maks. 8, peran
+    hero/background/cutout), sampul + 2 usulan pertama dibuat otomatis, sisanya dari panel Rencana. Yang belum dari
+    rancangan 24: pertanyaan khusus gaya gambar (foto/datar/cat air/3D), 2 latar tetap untuk seluruh deck, elemen
+    berlatar transparan.
+- **Catatan pemilik 2026-12-13:** perhitungan biaya AI (rupiah di panel, `ai-cost.ts`, harga per model) perlu
+  dievaluasi ulang karena memakai MindAku. Dikerjakan nanti, menunggu pemilik.
+- **Pindah domain ke `keluhkampus.id` (2026-12-13):** hosting JKC menyambungkan domain baru dan memasang 301
+  `keluhkampus.my.id` → `keluhkampus.id`. Saat dicek, `keluhkampus.id` membalas **500** (halaman error server, bukan
+  dari aplikasi). Atas permintaan pemilik (hosting minta push satu perubahan agar build ulang), commit `2e2aa30`
+  di-push ke `main`, isinya hanya urusan domain: `deploy.yml` (build `NEXT_PUBLIC_SITE_URL` dan cek rilis ke
+  `keluhkampus.id`; cek rilis menolak redirect sehingga tanpa ini deploy pasti merah), cadangan domain di
+  `next.config.ts`, `seo/site.ts`, `csrf-origin.ts`, dan `server.js` membuang prefix `/keluhkampus.my.id` maupun
+  `/keluhkampus.id`. Fitur OTP dan P5 tidak ikut.
+  - Wajib dicek pemilik di cPanel → Setup Node.js App → env: bila ada `AUTH_ORIGIN` atau `NEXT_PUBLIC_SITE_URL`
+    berisi `keluhkampus.my.id`, ganti ke `https://keluhkampus.id`. Kalau tidak, semua login/simpan ditolak
+    "Permintaan lintas situs ditolak".
+  - Subdomain `admin.keluhkampus.id` belum ada DNS-nya (belum bisa dibuka).
+  - Hasil deploy `2e2aa30` (run GitHub 49060918217): build, tes, kirim bundle, ekstrak, restart **berhasil**; hanya
+    langkah "Verify Active Production Release" gagal karena situs tetap 500. Aplikasi baru **sudah jalan** (permintaan
+    ke `https://keluhkampus.id/keluhkampus.my.id/...` dijawab Next.js build baru, CSP sudah `keluhkampus.id`), tetapi
+    semua jalur biasa (`/`, `/login`, `/robots.txt`, `/favicon.ico`) dijawab 500 oleh LiteSpeed sebelum sampai ke
+    aplikasi. 500 ini sudah ada sebelum push. Penyebab ada di pengaturan server domain baru (.htaccess atau Node.js
+    App untuk `keluhkampus.id`), perlu dicek hosting lewat error log. Tanpa itu, login dan cek pemakaian di web
+    belum bisa dilakukan.
+- **P5 Presentasi (2026-12-13, DIKERJAKAN, belum di-commit):** status antar-segmen "Antre, melanjutkan…" diganti
+  "Menyiapkan langkah berikutnya…" (`agent-run.ts`, berlaku juga di Laporan). Banner error Presentasi: bila run AI
+  gagal, tombolnya "Coba lagi" (mengirim giliran chat baru "Coba lagi permintaan terakhir saya…", riwayat chat tetap
+  dibaca AI); error lain tetap "Muat ulang". Melanjutkan run yang gagal di tempat tidak dikerjakan karena perlu
+  mengubah `engine.ts` (perlu izin pemilik). `tsc` dan eslint bersih; belum dicoba di browser.
+- **Situs `keluhkampus.id` hidup (2026-12-13):** atas instruksi hosting, `public/.htaccess` diubah agar rewrite ke
+  folder `/keluhkampus.id/` (commit `4c6931f`, deploy run 49069279876 hijau). `/` dan `/login` 200, `/api/release`
+  = `4c6931f`, `keluhkampus.my.id` 301 ke `.id`.
+- **Pemeriksaan pemakaian akun pemilik di situs produksi (2026-12-13, hanya baca, tidak ada yang diubah):**
+  temuan dan akar masalah (BELUM diperbaiki, menunggu pilihan pemilik):
+  - A. Chat Laporan "Data yang dikirim terlalu besar" (4 kali, sesi Smart Radar): `extractMaterialImages` dan
+    `viewMaterialPages` (`material-tools.ts`, `VIEW_MAX = 6`, tiap gambar s.d. 4 MB) mengirim gambar mentah ke model;
+    gambar menumpuk di pesan run sampai provider menolak (413). Usulan: perkecil ke ±1024 px JPEG dan batasi total
+    byte per panggilan.
+  - B. Tulis ulang tak sengaja: chip "Tulis ulang semua" (`dashboard/page.tsx:934`) berwarna utama, tanpa konfirmasi,
+    di sebelah "Kirim file DOCX". Satu klik menjalankan job penuh (±587 rb token) dan menimpa revisi serta data
+    pengguna (placeholder `[ISI DATA]` kembali). Usulan: dialog konfirmasi + chip biasa.
+  - C. Bug `reviseSection` (`assistant.ts:647` dan `:853`): bagian berakhir di heading level apa pun, jadi revisi bab
+    H2 hanya mengganti judul dan pengantar sehingga subbab lama tertinggal (dobel 4.x dan 27.x). `index: idx` memakai
+    urutan semua heading sebagai nomor bab sehingga muncul "27.1", "40.1". Ekspor DOCX tetap benar (dicek di Word),
+    tetapi AI sempat salah menjelaskan ke pengguna. Usulan: akhir bagian = heading berikut dengan level ≤ level
+    sendiri; nomor bab = urutan di antara H2.
+  - D. Pemeriksa sitasi salah tandai (`generate-report.ts:1323`): nama penulis berakhiran " -" menghasilkan nama
+    belakang "-"; daftar penulis "A, B, C, dan D (2026)" hanya menangkap penulis terakhir. Usulan: buang tanda baca di
+    akhir nama, pakai penulis pertama, arahkan penulis AI ke APA 7 "et al." untuk 3+ penulis.
+  - E. Sistemik Laporan: hampir semua job selesai "dengan catatan audit"; tabel hasil uji berisi `[ISI DATA ...]`
+    karena data uji tidak ditanyakan di awal; sitasi hantu ikut dari bahan pengguna; permintaan "laporan sederhana"
+    tetap berjalan mode lengkap 3 putaran audit (290–620 rb token); ±39 foto dokumentasi tidak dipasang oleh job penuh.
+  - F. Biaya: konfigurasi `/api/admin/ai-cost` masih harga sonnet $2/$10, gambar $0,05, batas mati; belanja bulan ini
+    Rp55.510 (akun pemilik Rp49.882, 730 panggilan). Tidak cocok dengan tarif MindAku. Masuk evaluasi biaya yang
+    ditunda pemilik.
+  - G. Presentasi: banyak proyek kosong "Presentasi baru"; pengguna berkali-kali tertahan "terima atau buang hasil
+    dulu" dan mengira gambar hilang karena usulan belum diterima; minta lebih dari 20 slide tetapi batas skema 20
+    (`presentation/model.ts:129`) tanpa penjelasan dari AI; pertanyaan berulang (topik, animasi); bingkai lingkaran
+    sampul tampil kotak; satu run gagal "Layanan AI belum dapat menyelesaikan permintaan" (10 Nov, sebelum bagian 34).
+  - Diagram (proyek BuildControl, 10 diagram): berjalan normal, tidak ada keluhan.
+- **Perbaikan temuan A–D + unggah file besar (2026-12-13, DIKERJAKAN, belum di-commit), lihat bagian 41.**
+
+## 41. Unggah file bahan hingga 100 MB dan perbaikan temuan A–D (permintaan pemilik 2026-12-13, DIKERJAKAN)
+
+Permintaan pemilik: "mulai perbaiki", dan pengguna harus bisa mengirim file 50–100 MB seperti ChatGPT; sistem yang
+memecah sendiri, tidak semuanya ditumpuk di database, tanpa mengurangi kemampuan atau kenyamanan pengguna.
+
+**Keputusan desain**
+- Unggahan berpotongan: browser memecah file menjadi potongan 6 MB (`UPLOAD_CHUNK_BYTES`), jauh di bawah batas body
+  LiteSpeed (±10–12 MB), lalu server menyambungnya di disk dan mencatat satu baris `file_uploads`. Batas bahan
+  100 MB untuk semua pengguna (`MAX_MATERIAL_FILE_BYTES`), gambar 15 MB (diperkecil di server sebelum dibaca AI).
+- File utuh hanya di disk (`UPLOAD_DIR`). Database menyimpan metadata file dan ringkasan teks bahan (dibatasi seperti
+  sebelumnya); AI membuka isi lengkap lewat tool bahan saat perlu.
+- Potongan gagal dikirim ulang otomatis (maks. 4 kali, jeda bertambah); balasan yang hilang ditangani dengan offset
+  (server memberi tahu posisi yang benar). Unggahan yang ditinggal dihapus otomatis setelah 6 jam; maksimal 12
+  unggahan belum selesai per pengguna.
+- Berlaku di chat Laporan, Presentasi, dan Diagram. Laporan menampilkan progres "Mengunggah … 45%" lalu "Membaca isi…".
+  Studio dan Tugas tidak diubah.
+
+**Berkas**
+- Baru: `src/lib/storage/chunked-upload.ts`, `src/app/api/files/chunked/route.ts` (mulai),
+  `src/app/api/files/chunked/[uploadId]/route.ts` (PUT potongan, POST satukan, DELETE batal),
+  `src/lib/client/chunked-upload.ts`, `scripts/chunked-upload.test.ts`.
+- `/api/context/extract` menerima JSON `{ fileId }` (file hasil unggahan berpotongan); jalur multipart lama tetap.
+  Batas laju naik dari 8 menjadi 24 per 10 menit (10 lampiran sekaligus dulu kena batas).
+- `upload.ts`: `saveUploadFromFile` (hash per aliran, file dipindah tanpa dimuat ke memori). `csrf-origin.ts`:
+  `assertSameOriginRequest` untuk body biner.
+- Dokumen besar: `bounded-archive.ts` tidak lagi menghitung folder media DOCX/PPTX/XLSX ke batas 24 MB isi dokumen;
+  `extractDocx` mengganti gambar dengan file kosong sebelum membaca teks; pengambilan gambar memakai jatah totalnya
+  sendiri (bukan 24 MB). Ini akar masalah "gambarnya ga masuk semua" di Presentasi dan foto dokumentasi yang hilang
+  di Laporan: DOCX penuh foto berhenti dibaca di 24 MB.
+
+**Temuan A–D (bagian 40)**
+- A. `material-tools.ts`: gambar ke AI diperkecil ke JPEG sisi 1280 px (`toVisionImage`), total ±2,5 MB per
+  panggilan, sisanya lewat `showFrom`. `engine.ts` (perubahan kecil, atas permintaan "mulai perbaiki"): hanya 2 pesan
+  gambar hasil tool terakhir yang tetap dikirim; gambar lama diganti keterangan. Gambar lampiran pengguna tidak
+  disentuh. Ini juga mencegah row run di database membengkak oleh base64.
+- B. Chip "Tulis ulang semua" tidak lagi berwarna utama dan meminta konfirmasi dengan penjelasan bahwa revisi dan
+  data akan diganti.
+- C. `reviseSection`: bab (##) diganti beserta subbabnya, subbab (###) ditulis sebagai bagian bab dengan nomor bab
+  induk, nomor bab = urutan di antara heading ##, judul persis didahulukan. Bab di atas 14.000 karakter diminta
+  direvisi per subbab agar isi tidak hilang. Deskripsi tool menjelaskan bahwa penomoran DOCX sudah otomatis.
+- D. Pemeriksa sitasi: tanda baca di ujung nama penulis dibuang, daftar penulis naratif memakai penulis pertama,
+  cadangan cocok ke penulis mana pun bila tahun sama. Penulis AI diarahkan memakai "et al." untuk 3+ penulis.
+
+**Verifikasi**: `tsc` bersih, `npm test` 449/449 lulus (tes baru: unggahan berpotongan, DOCX 40 MB penuh foto,
+batas revisi bab, sitasi). Dicoba di browser lokal: DOCX 40 MB terunggah dalam 7 potongan dengan progres, teksnya
+terbaca, bahan tersimpan dengan `fileId`, folder sementara bersih; konfirmasi "Tulis ulang semua" muncul dan
+membatalkan bila ditolak. Database lokal diberi hotfix email-auth (bagian 39) agar bisa login; produksi tidak disentuh.
+Belum diuji di hosting asli (batas body/timeout LiteSpeed untuk potongan 6 MB).
+
+**Belum dikerjakan**: E (mode laporan sederhana, pertanyaan data uji di awal) dan G Presentasi (penjelasan batas 20
+slide, alur "terima/buang"); menunggu pilihan pemilik.
+
+

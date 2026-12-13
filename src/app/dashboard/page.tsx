@@ -30,6 +30,7 @@ import { SOURCE_KIND_DESCRIPTION, SOURCE_KIND_LABEL, SOURCE_KINDS, sourceKindOf,
 import type { ReportBrief, ReportPlan } from "@/lib/server/laporan/assistant";
 import { DOCX_PRESETS } from "@/utils/markdown-docx-exporter";
 import { attachmentError, clipboardFiles, LONG_TEXT_CHARS, MAX_CHAT_ATTACHMENTS, splitLongMessage, textAttachment } from "@/lib/client/report-attachments";
+import { uploadAndExtractMaterial } from "@/lib/client/chunked-upload";
 import { isDiagramType } from "@/lib/types/diagram";
 
 /** Format bahan Laporan: dokumen, spreadsheet, arsip, teks/kode, dan gambar (dibaca AI vision). */
@@ -114,6 +115,7 @@ export default function LaporanPage() {
   const [exporting, setExporting] = useState(false);
   const [makingDeck, setMakingDeck] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadNote, setUploadNote] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const pendingRef = useRef<PendingAttachment[]>([]);
   const sendLockRef = useRef(false);
@@ -143,7 +145,7 @@ export default function LaporanPage() {
     if (!activeId || sending || sendLockRef.current) return;
     if (pendingRef.current.length + files.length > MAX_CHAT_ATTACHMENTS) { setError(`Maksimal ${MAX_CHAT_ATTACHMENTS} lampiran per pesan.`); return; }
     for (const file of files) {
-      const invalid = attachmentError(file, user?.role === "ADMIN");
+      const invalid = attachmentError(file);
       if (invalid) { setError(invalid); return; }
     }
     const added = files.map((file) => ({ id: crypto.randomUUID(), file, preview: file.type.startsWith("image/") ? URL.createObjectURL(file) : null }));
@@ -371,7 +373,7 @@ export default function LaporanPage() {
     } finally {
       if (uploadAbortRef.current === controller) {
         sendLockRef.current = false;
-        setUploading(false); setSending(false);
+        setUploading(false); setSending(false); setUploadNote("");
       }
     }
   };
@@ -409,16 +411,18 @@ export default function LaporanPage() {
   };
 
   const uploadMaterial = async (file: File, sessionId: string, signal: AbortSignal) => {
-    const invalid = attachmentError(file, user?.role === "ADMIN");
+    const invalid = attachmentError(file);
     if (invalid) throw new Error(invalid);
-    const form = new FormData();
-    form.append("file", file);
-    const res = await authenticatedFetch("/api/context/extract", { method: "POST", body: form, signal });
-    const data = (await res.json().catch(() => null)) as { success?: boolean; error?: string; data?: { title: string; fileName: string; kind: string; content: string; fileId?: string } } | null;
-    if (!res.ok || !data?.success || !data.data) throw new Error(data?.error || "Gagal membaca file.");
+    // File besar (s.d. 100 MB) dipecah otomatis menjadi potongan kecil; isi file disimpan di disk server.
+    const label = file.name.length > 40 ? `${file.name.slice(0, 37)}…` : file.name;
+    setUploadNote(`Mengunggah ${label}…`);
+    const data = await uploadAndExtractMaterial(file, {
+      signal,
+      onProgress: (f) => setUploadNote(f >= 0.9 ? `Membaca isi ${label}…` : `Mengunggah ${label} ${Math.round((f / 0.9) * 100)}%`),
+    });
     await api(`/api/laporan/sessions/${sessionId}/materials`, {
       // fileId: file asli disimpan agar AI bisa membuka ulang isi ZIP/PDF/gambar secara utuh.
-      method: "POST", signal, body: JSON.stringify({ kind: data.data.kind, title: data.data.title || file.name, content: data.data.content, fileName: data.data.fileName || file.name, fileId: data.data.fileId }),
+      method: "POST", signal, body: JSON.stringify({ kind: data.kind, title: data.title || file.name, content: data.content, fileName: data.fileName || file.name, fileId: data.fileId }),
     });
   };
 
@@ -913,7 +917,7 @@ export default function LaporanPage() {
                   </div>
                 )
               ))}
-              {sending && (uploading ? <div role="status" className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" /> Membaca lampiran...</div> : <AgentRunProgress run={run} events={runEvents} startedAt={runStartedAt} lastBeatAt={lastBeatAt} onPause={pauseRun} onCancel={cancelRun} busy={runBusy} />)}
+              {sending && (uploading ? <div role="status" className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" /> {uploadNote || "Membaca lampiran..."}</div> : <AgentRunProgress run={run} events={runEvents} startedAt={runStartedAt} lastBeatAt={lastBeatAt} onPause={pauseRun} onCancel={cancelRun} busy={runBusy} />)}
               <div ref={bottomRef} />
             </div>
           </div>
@@ -931,7 +935,11 @@ export default function LaporanPage() {
                 <div className="-mx-3 mb-2 flex items-center gap-2 overflow-x-auto px-3 pb-0.5 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
                   {detail.stage === "intake" && <Chip onClick={() => send("Menurutmu info sudah cukup? Kalau iya, buatkan rencananya dan carikan sumbernya.")}>Buat rencana</Chip>}
                   {detail.stage === "planned" && <Chip onClick={() => send("Cari sumber tambahan yang lebih relevan dengan topik ini.")}>Cari sumber lagi</Chip>}
-                  {canExecute && !jobActive && <span data-tour="lap-eksekusi" className="inline-flex"><Chip onClick={() => execute(false)} tone="primary" disabled={executing}><Play className="h-3 w-3" /> {detail.stage === "drafted" ? "Tulis ulang semua" : "Setujui & eksekusi"}</Chip></span>}
+                  {canExecute && !jobActive && <span data-tour="lap-eksekusi" className="inline-flex"><Chip onClick={() => {
+                    // Tulis ulang menimpa seluruh draft, termasuk revisi dan data yang sudah diisi. Wajib konfirmasi.
+                    if (detail.stage === "drafted" && !window.confirm("Tulis ulang SEMUA bab dari awal?\n\nDraft sekarang, termasuk revisi dan data yang sudah Anda isi, akan diganti. Proses ini memakai banyak kuota AI.\n\nUntuk memperbaiki satu bagian saja, minta lewat chat (mis. \"perbaiki Bab 3\").")) return;
+                    void execute(false);
+                  }} tone={detail.stage === "drafted" ? undefined : "primary"} disabled={executing}><Play className="h-3 w-3" /> {detail.stage === "drafted" ? "Tulis ulang semua" : "Setujui & eksekusi"}</Chip></span>}
                   {detail.stage === "drafted" && draftSections[1] && <Chip onClick={() => setInput(`Revisi bagian "${draftSections[1]}": `)}>Revisi bagian…</Chip>}
                   {detail.draft && <Chip onClick={() => send("Kirim file DOCX laporan terbaru.")}>Kirim file DOCX</Chip>}
                   <label data-tour="lap-bahan" className="inline-flex min-h-10 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-slate-200 px-3.5 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">

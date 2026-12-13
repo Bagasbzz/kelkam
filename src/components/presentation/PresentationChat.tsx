@@ -9,6 +9,7 @@ import Button from "@/components/ui/Button";
 import SimpleMarkdown from "@/components/ui/SimpleMarkdown";
 import type { AgentEvent, AgentRunPublic } from "@/lib/client/agent-run";
 import { attachmentError, LONG_TEXT_CHARS, MAX_CHAT_ATTACHMENTS, splitLongMessage, textAttachment } from "@/lib/client/report-attachments";
+import { uploadAndExtractMaterial } from "@/lib/client/chunked-upload";
 import { getErrorMessage } from "@/lib/errors";
 import { imageHref } from "@/lib/presentation/assets";
 import { figureCaption, figureDisplayCaption, type DocumentFigure } from "@/lib/presentation/document-figures";
@@ -88,7 +89,7 @@ export default function PresentationChat({ root, figures = [], messages, sourceT
   function stage(files: File[]) {
     if (!files.length) return;
     for (const file of files) {
-      const invalid = attachmentError(file, false);
+      const invalid = attachmentError(file);
       if (invalid) { onError(invalid); return; }
     }
     setPending((items) => [...items, ...files].slice(0, MAX_CHAT_ATTACHMENTS));
@@ -97,14 +98,11 @@ export default function PresentationChat({ root, figures = [], messages, sourceT
   /** Bahan diunggah saat pesan dikirim, lalu didaftarkan ke presentasi agar AI bisa membacanya sendiri. */
   async function upload(files: File[]) {
     for (const file of files) {
-      const form = new FormData();
-      form.append("file", file);
-      const res = await authenticatedFetch("/api/context/extract", { method: "POST", body: form });
-      const data = await res.json().catch(() => null) as { success?: boolean; error?: string; data?: { title: string; fileName: string; kind: string; fileId?: string } } | null;
-      if (!res.ok || !data?.success || !data.data?.fileId) throw new Error(data?.error || `Gagal membaca ${file.name}.`);
+      // File besar (s.d. 100 MB) dipecah otomatis; isi file disimpan di disk server, bukan di database.
+      const data = await uploadAndExtractMaterial(file);
       const added = await authenticatedFetch(`${root}/materials`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fileId: data.data.fileId, title: (data.data.title || file.name).slice(0, 200), fileName: (data.data.fileName || file.name).slice(0, 200), kind: (data.data.kind || "file").slice(0, 40) }),
+        body: JSON.stringify({ fileId: data.fileId, title: (data.title || file.name).slice(0, 200), fileName: (data.fileName || file.name).slice(0, 200), kind: (data.kind || "file").slice(0, 40) }),
       });
       const result = await added.json().catch(() => null) as { success?: boolean; error?: string } | null;
       if (!added.ok || !result?.success) throw new Error(result?.error || `${file.name} gagal ditambahkan.`);

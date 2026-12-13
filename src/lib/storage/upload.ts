@@ -38,7 +38,7 @@
  * -----------------------------------------------------------------------------
  */
 
-import { promises as fs, createWriteStream } from "fs";
+import { promises as fs, createReadStream, createWriteStream } from "fs";
 import { createHash, randomBytes } from "crypto";
 import { pipeline } from "stream/promises";
 import { Readable, Transform } from "stream";
@@ -54,7 +54,7 @@ import { Prisma } from "@prisma/client";
 const DEFAULT_UPLOAD_DIR = path.join(process.cwd(), "uploads");
 
 /** Resolve path: env var atau default. */
-function uploadDir(): string {
+export function uploadDir(): string {
   return process.env.UPLOAD_DIR || DEFAULT_UPLOAD_DIR;
 }
 
@@ -249,6 +249,41 @@ export async function saveUploadFromStream(input: {
     size,
     originalName: input.originalName,
   });
+  return { ...saved, size };
+}
+
+/**
+ * Daftarkan file yang SUDAH utuh di disk (hasil unggahan berpotongan) tanpa memuatnya ke memori.
+ * File dipindah (rename) ke folder pemilik; path sumber harus berada di bawah uploadDir() agar
+ * rename tetap di filesystem yang sama.
+ */
+export async function saveUploadFromFile(input: {
+  ownerId: string;
+  tmpPath: string;
+  originalName: string;
+  mime: string;
+}): Promise<SavedUpload & { size: number }> {
+  const hash = createHash("sha256");
+  let size = 0;
+  for await (const chunk of createReadStream(input.tmpPath)) {
+    hash.update(chunk as Buffer);
+    size += (chunk as Buffer).byteLength;
+  }
+  if (size <= 0) {
+    await fs.unlink(input.tmpPath).catch(() => undefined);
+    throw new Error("File kosong.");
+  }
+  const sha256 = hash.digest("hex");
+  const existing = await prisma.fileUpload.findUnique({ where: { ownerId_sha256: { ownerId: input.ownerId, sha256 } } });
+  if (existing) {
+    await fs.unlink(input.tmpPath).catch(() => undefined);
+    return { id: existing.id, sha256: existing.sha256, filePath: existing.filePath, deduplicated: true, size: existing.size };
+  }
+  const ownerDir = path.join(uploadDir(), input.ownerId);
+  await fs.mkdir(ownerDir, { recursive: true });
+  const filePath = path.join(ownerDir, `${sha256}-${randomBytes(16).toString("hex")}${extensionFor(input.originalName, input.mime)}`);
+  await fs.rename(input.tmpPath, filePath);
+  const saved = await recordUpload({ sha256, ownerId: input.ownerId, filePath, mime: input.mime, size, originalName: input.originalName });
   return { ...saved, size };
 }
 

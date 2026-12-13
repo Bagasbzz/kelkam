@@ -105,7 +105,7 @@ export default function DiagramChatPanel({ project, activeDiagramId, initialProm
   function stage(files: File[]) {
     if (!files.length) return;
     for (const file of files) {
-      const invalid = attachmentError(file, false);
+      const invalid = attachmentError(file);
       if (invalid) { setError(invalid); return; }
     }
     setPending((items) => [...items, ...files].slice(0, MAX_CHAT_ATTACHMENTS));
