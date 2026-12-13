@@ -63,16 +63,21 @@ enum SubmissionStatus {
  * Cascade delete ke semua tabel yang reference user.
  */
 model User {
-  id           String   @id @default(cuid())
-  email        String   @unique
-  passwordHash String   @map("password_hash")
+  id           String    @id @default(cuid())
+  email        String    @unique
+  /// Null untuk akun yang hanya pernah login lewat Google (lihat AuthAccount).
+  passwordHash String?   @map("password_hash")
   name         String?
-  role         UserRole @default(USER) @map("role")
-  createdAt    DateTime @default(now()) @map("created_at")
-  updatedAt    DateTime @updatedAt @map("updated_at")
+  role         UserRole  @default(USER) @map("role")
+  /// Null = belum verifikasi OTP email (termasuk semua akun lama sebelum kolom ini ada).
+  /// Diisi otomatis kalau login lewat Google (Google sudah verifikasi emailnya).
+  emailVerifiedAt DateTime? @map("email_verified_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
 
   // Reverse relations (lihat @relation di model lain).
   sessions          Session[]
+  authAccounts      AuthAccount[]
   projects          Project[]
   referenceLibrary  ReferenceLibrary[]
   referenceEvidence ReferenceEvidence[]
@@ -113,6 +118,45 @@ model Session {
   @@index([userId])
   @@index([expiresAt])
   @@map("sessions")
+}
+
+/**
+ * Akun OAuth terhubung ke user (saat ini hanya Google). Satu user bisa punya
+ * banyak baris (mis. kalau nanti ditambah provider lain).
+ * Dicocokkan lewat (provider, providerAccountId) = `sub` dari Google, BUKAN
+ * email (email bisa berubah di sisi Google, sub tidak).
+ */
+model AuthAccount {
+  id                String   @id @default(cuid())
+  userId            String   @map("user_id")
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// "google" untuk sekarang.
+  provider          String
+  providerAccountId String   @map("provider_account_id")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("auth_accounts")
+}
+
+/**
+ * Kode OTP verifikasi email (register baru ATAU user lama yang belum
+ * `emailVerifiedAt`). Disimpan per email (bukan userId) supaya satu mekanisme
+ * dipakai sebelum maupun sesudah baris User ada.
+ * `codeHash` = sha256(kode), kode asli tidak pernah disimpan.
+ */
+model EmailOtp {
+  id         String    @id @default(cuid())
+  email      String
+  codeHash   String    @map("code_hash")
+  attempts   Int       @default(0)
+  consumedAt DateTime? @map("consumed_at")
+  expiresAt  DateTime  @map("expires_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([email, createdAt])
+  @@map("email_otps")
 }
 
 // ===========================================================================

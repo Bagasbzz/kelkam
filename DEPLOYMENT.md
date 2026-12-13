@@ -102,6 +102,13 @@ Di Setup Node.js App → app → **Environment Variables**:
 | `AUTH_COOKIE_NAME` | `keluhkampus_session` |
 | `AUTH_COOKIE_SECURE` | `true` |
 | `NEXT_PUBLIC_SITE_URL` | `https://keluhkampus.my.id` |
+| `SMTP_HOST` | `mail.keluhkampus.id`, dipakai kirim OTP verifikasi email |
+| `SMTP_PORT` | `465` |
+| `SMTP_USER` | `noreply@keluhkampus.id` (akun dari cPanel → Email Accounts) |
+| `SMTP_PASSWORD` | password akun email tersebut |
+| `EMAIL_FROM` | opsional, default `KeluhKampus <SMTP_USER>` |
+| `GOOGLE_CLIENT_ID` | dari Google Cloud Console → Credentials, dipakai login Google |
+| `GOOGLE_CLIENT_SECRET` | dari Google Cloud Console → Credentials, dipakai login Google |
 | `AI_API_KEY` | key Mindaku baru yang sudah dirotasi, hanya di server |
 | `AI_BASE_URL` | `https://vip-api.mind-aku.my.id/v1` |
 | `AI_MODEL_FAST` | `deepseek-v4-pro` |
@@ -114,6 +121,12 @@ Di Setup Node.js App → app → **Environment Variables**:
 | `MATERIALS_DIR` | `/home/USERNAME/keluhkampus-data/course-materials` |
 | `MAX_UPLOAD_BYTES` | `12582912` |
 | `REFERENCE_CACHE_ADMIN_TOKEN` | random string (opsional) |
+
+**Penting (fitur OTP + Google login):** sebelum deploy kode yang menyertakan `SMTP_*`/`GOOGLE_CLIENT_ID`/
+`GOOGLE_CLIENT_SECRET` di atas, jalankan dulu `database-hotfix-2026-12-13-email-auth.sql` (cPanel → phpPgAdmin →
+database → SQL → tempel isi file → Execute). Tanpa kolom `email_verified_at` dari hotfix ini, register dan
+login akan error.
+
 
 Migrasi provider tidak memerlukan perubahan tiap route atau migrasi database. Semua
 panggilan chat dan gambar memakai `src/lib/ai/client.ts`. `AI_MODEL_FAST` adalah

@@ -75,8 +75,10 @@ interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
   refresh: () => Promise<void>;
-  login: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  register: (email: string, password: string, name?: string) => Promise<{ ok: boolean; error?: string }>;
+  login: (email: string, password: string) => Promise<{ ok: boolean; error?: string; needsVerification?: boolean; email?: string }>;
+  register: (email: string, password: string, name?: string) => Promise<{ ok: boolean; error?: string; needsVerification?: boolean; email?: string }>;
+  verifyOtp: (email: string, code: string) => Promise<{ ok: boolean; error?: string }>;
+  resendOtp: (email: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
   /**
    * Trigger global login modal dari komponen manapun. Berguna untuk CTA
@@ -132,7 +134,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
       const json = await resp.json().catch(() => ({ success: false }));
       if (!json?.success) {
-        return { ok: false, error: json?.error || "Login gagal." };
+        return { ok: false, error: json?.error || "Login gagal.", needsVerification: json?.needsVerification, email: json?.email };
       }
       setUser(json.user);
       return { ok: true };
@@ -141,7 +143,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  /** Register via /api/auth/register. Kalau sukses, otomatis login. */
+  /** Register via /api/auth/register. Kalau sukses, minta verifikasi OTP (belum login). */
   const register = useCallback<AuthContextValue["register"]>(async (email, password, name) => {
     try {
       const resp = await fetch("/api/auth/register", {
@@ -154,10 +156,48 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!json?.success) {
         return { ok: false, error: json?.error || "Pendaftaran gagal." };
       }
+      return { ok: true, needsVerification: json?.needsVerification, email: json?.email };
+    } catch (error) {
+      return { ok: false, error: getErrorMessage(error, "Pendaftaran gagal.") };
+    }
+  }, []);
+
+  /** Verifikasi kode OTP. Kalau sukses, sesi langsung dibuat server-side, update state lokal. */
+  const verifyOtp = useCallback<AuthContextValue["verifyOtp"]>(async (email, code) => {
+    try {
+      const resp = await fetch("/api/auth/verify-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ email, code }),
+      });
+      const json = await resp.json().catch(() => ({ success: false }));
+      if (!json?.success) {
+        return { ok: false, error: json?.error || "Verifikasi gagal." };
+      }
       setUser(json.user);
       return { ok: true };
     } catch (error) {
-      return { ok: false, error: getErrorMessage(error, "Pendaftaran gagal.") };
+      return { ok: false, error: getErrorMessage(error, "Verifikasi gagal.") };
+    }
+  }, []);
+
+  /** Minta kirim ulang kode OTP. */
+  const resendOtp = useCallback<AuthContextValue["resendOtp"]>(async (email) => {
+    try {
+      const resp = await fetch("/api/auth/resend-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ email }),
+      });
+      const json = await resp.json().catch(() => ({ success: false }));
+      if (!json?.success) {
+        return { ok: false, error: json?.error || "Gagal mengirim ulang kode." };
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: getErrorMessage(error, "Gagal mengirim ulang kode.") };
     }
   }, []);
 
@@ -176,8 +216,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, loading, refresh, login, register, logout, openLoginModal }),
-    [user, loading, refresh, login, register, logout, openLoginModal]
+    () => ({ user, loading, refresh, login, register, verifyOtp, resendOtp, logout, openLoginModal }),
+    [user, loading, refresh, login, register, verifyOtp, resendOtp, logout, openLoginModal]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

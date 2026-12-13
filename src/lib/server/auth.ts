@@ -119,12 +119,14 @@ export async function hashPassword(plain: string): Promise<string> {
 
 /**
  * Verify password plain-text vs hash argon2id di DB.
- * Return false kalau hash tidak valid / corrupt (jangan throw).
+ * Return false kalau hash tidak valid / corrupt (jangan throw), atau kalau
+ * hash null (akun Google-only, belum pernah atur password).
  *
- * @param hash - nilai kolom password_hash
+ * @param hash - nilai kolom password_hash (null untuk akun Google-only)
  * @param plain - password dari form input
  */
-export async function verifyPassword(hash: string, plain: string): Promise<boolean> {
+export async function verifyPassword(hash: string | null, plain: string): Promise<boolean> {
+  if (!hash) return false;
   try {
     return await argon2.verify(hash, plain);
   } catch {

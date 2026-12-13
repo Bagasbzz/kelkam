@@ -8,11 +8,12 @@
  *   2. Validasi payload dengan zod (email format, panjang password).
  *   3. Cek apakah email sudah terdaftar → 409 kalau iya.
  *   4. Hash password dengan argon2id (lihat src/lib/server/auth.ts).
- *   5. Insert user ke tabel `users`.
- *   6. Buat session JWT + simpan di cookie httpOnly.
+ *   5. Insert user ke tabel `users` (emailVerifiedAt masih null).
+ *   6. Kirim kode OTP ke email (lihat src/lib/server/email-otp.ts).
+ *      Sesi BELUM dibuat di sini — baru dibuat setelah /api/auth/verify-otp sukses.
  *
  * Response shape:
- *   - 200 { success: true, user: { id, email, name } }
+ *   - 200 { success: true, needsVerification: true, email }
  *   - 400 { success: false, error }, validasi gagal
  *   - 409 { success: false, error }, email sudah ada
  *   - 429 { success: false, error }, rate limit (otomatis dari enforceRateLimit)
@@ -20,7 +21,6 @@
  *
  * Catatan:
  *   - Password di-hash dengan argon2id, BUKAN bcrypt/MD5/SHA (lihat auth.ts).
- *   - Session disimpan di cookie `keluhkampus_session` (lihat SESSION_COOKIE_NAME).
  *   - Rate limit pakai clientKey() yang ambil dari x-forwarded-for / x-real-ip.
  *     Di balik reverse proxy JKC, x-forwarded-for sudah di-set oleh Apache.
  * -----------------------------------------------------------------------------
@@ -29,9 +29,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
-import { recordLogin } from "@/lib/server/analytics";
-import { createSession, hashPassword } from "@/lib/server/auth";
-import { enforceRateLimit, publicErrorResponse, readJsonBody } from "@/lib/server/request-guards";
+import { hashPassword } from "@/lib/server/auth";
+import { createAndSendOtp } from "@/lib/server/email-otp";
+import { ApiRequestError, enforceRateLimit, publicErrorResponse, readJsonBody } from "@/lib/server/request-guards";
 import { assertSameOriginJsonRequest } from "@/lib/server/csrf-origin";
 
 /** Schema input, semua field di-sanitize otomatis oleh zod (lowercase + trim email). */
@@ -78,16 +78,23 @@ export async function POST(req: Request) {
 
     // argon2id dengan default cost, produksi-ready.
     const passwordHash = await hashPassword(password);
-    const user = await prisma.user.create({
+    await prisma.user.create({
       data: { email, passwordHash, name: name || null },
-      select: { id: true, email: true, name: true, role: true },
+      select: { id: true },
     });
 
-    // createSession() bikin JWT 30 hari + catat di tabel sessions + set httpOnly cookie.
-    const session = await createSession(user.id, user.email, user.name, user.role);
-    await recordLogin(user.id, "register");
+    // Sesi belum dibuat: wajib verifikasi OTP dulu (lihat /api/auth/verify-otp).
+    try {
+      await createAndSendOtp(email);
+    } catch (error) {
+      // Rate-limit 429 di sini berarti ada percobaan register ganda super cepat (jarang
+      // terjadi, baru saja insert user) — tetap anggap kode "sudah terkirim", jangan
+      // bikin user bingung dengan error. Kegagalan lain (mis. Resend down) tetap dilempar.
+      if (!(error instanceof ApiRequestError) || error.status !== 429) throw error;
+    }
+
     return NextResponse.json(
-      { success: true, user: session.user },
+      { success: true, needsVerification: true, email },
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (error) {
@@ -95,3 +102,4 @@ export async function POST(req: Request) {
     return publicErrorResponse(error, "Pendaftaran gagal. Coba lagi sebentar.");
   }
 }
+

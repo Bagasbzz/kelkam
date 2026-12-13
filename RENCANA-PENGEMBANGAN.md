@@ -2094,6 +2094,17 @@ pemilik setelah `GOOGLE_CLIENT_ID`/`SECRET` diisi di server.
 3. Isi env server: `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (lihat `DEPLOYMENT.md`).
 4. Jalankan `database-hotfix-2026-12-13-email-auth.sql` di phpPgAdmin **bareng** deploy kode ini, bukan belakangan.
 
+**Perubahan 2026-12-13 (sore, permintaan pemilik "login google dan otp di cPanel"):** pengiriman email diganti dari
+Resend ke **SMTP akun email cPanel** (`noreply@keluhkampus.id`, paket `nodemailer`), mengikuti pola webtokoku yang
+sudah terbukti masuk inbox Gmail dari hosting yang sama (mencoba IP domain lalu 127.0.0.1 port 465/587/25). Env
+baru: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_FROM` (opsional); `RESEND_API_KEY` tidak
+dipakai lagi. Di production tanpa SMTP, pengiriman OTP gagal dengan error (tidak lagi diam-diam dicetak ke log).
+Domain bawaan redirect Google diganti ke `https://keluhkampus.id`. Hotfix SQL menandai akun `ADMIN` sebagai sudah
+terverifikasi agar pemilik tidak terkunci bila SMTP bermasalah; akun USER lama tetap diminta OTP. Langkah pemilik
+di atas (Resend, `keluhkampus.my.id`) diganti dengan: buat akun email noreply di cPanel, isi env SMTP + Google,
+redirect URI `https://keluhkampus.id/api/auth/google/callback`, jalankan hotfix SQL, lalu deploy. Masih belum
+di-commit sampai pemilik meminta.
+
 ## 40. Log progres 2026-12-13 (tambahan untuk bagian 7)
 
 ### 2026-12-13
@@ -2300,6 +2311,9 @@ Unggahan file besar di hosting asli belum dicoba dengan akun sungguhan.
   (`bagianIni.subBab`). Bila pengguna memberi target kata, tiap bab memakai bagian dari target itu, bukan targetPages.
 - `assistant.ts`: prompt perencana meminta subsections diisi persis sesuai subbab yang disebut pengguna, termasuk
   laporan pendek; nomor di depan judul subbab ("1.1 Latar Belakang") dibuang saat disimpan karena nomor dibuat sistem.
-- Verifikasi: `tsc` bersih, `npm test` 456/456 (tes baru di `report-material-fix.test.ts`). Belum diuji di situs.
+- Verifikasi: `tsc` bersih, `npm test` 456/456 (tes baru di `report-material-fix.test.ts`).
+- Deploy `9ef7148` (hijau). Uji di situs: laporan "sekitar 600 kata" dengan BAB I (1.1, 1.2), BAB II (2.1, 2.2),
+  BAB III (3.1) menghasilkan heading persis sesuai permintaan tanpa subbab tambahan, 543 kata, selesai 69 detik;
+  rencana menyimpan subbab tanpa nomor. Sesi uji dihapus, akun logout.
 
 

@@ -53,7 +53,7 @@ export function touchPresence(userId: string) {
   void prisma.userPresence.upsert({ where: { userId }, create: { userId, lastSeenAt: new Date(now) }, update: { lastSeenAt: new Date(now) } }).catch(swallow);
 }
 
-export async function recordLogin(userId: string, method: "password" | "register" | "google" = "password") {
+export async function recordLogin(userId: string, method: "password" | "register" | "google" | "otp" = "password") {
   try {
     await prisma.loginEvent.create({ data: { userId, method } });
   } catch (error) { swallow(error); }
