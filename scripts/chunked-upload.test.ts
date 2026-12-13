@@ -104,6 +104,10 @@ test("documents full of photos keep their text readable and all photos extractab
   assert.match(text.content, /Dokumentasi kegiatan lapangan/);
   const images = await extractImagesFromFile(big, "laporan.docx", { maxImages: 10 });
   assert.equal(images.images.length, 3, images.skipped.join("; "));
+  // Path yang disalin utuh dari daftar gambar ("laporan.docx::word/media/foto2.png") tetap menemukan gambarnya.
+  const one = await extractImagesFromFile(big, "laporan.docx", { pathFilter: images.images[1].path });
+  assert.equal(one.images.length, 1, one.skipped.join("; "));
+  assert.equal(one.images[0].path, images.images[1].path);
 });
 
 test("section revision spans the chapter with its subsections and matches titles exactly first", () => {
@@ -128,29 +132,38 @@ test("gambar hasil tool dipangkas dari yang lama agar total per permintaan tidak
   const { limitRequestImages } = await import("../src/lib/server/agent-runs/engine.ts");
   const { MAX_AI_REQUEST_IMAGES } = await import("../src/lib/server/ai-budget.ts");
   const img = { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } };
-  const toolMsg = (n: number) => ({ role: "user", content: [{ type: "text", text: `${n} gambar dari hasil tool terakhir (x)` }, ...Array.from({ length: n }, () => img)] });
+  // Bentuk pesan sama seperti imagesToUserMessage: label tepat sebelum tiap gambar.
+  const toolMsg = (n: number, tag = "x") => ({ role: "user", content: [{ type: "text", text: `${n} gambar dari hasil tool terakhir (${tag})` }, ...Array.from({ length: n }, (_, k) => [{ type: "text", text: `Gambar berikut: ${tag}${k + 1}` }, img]).flat()] });
   const count = (ms: Array<{ content: unknown }>) => ms.reduce((t, m) => t + (Array.isArray(m.content) ? m.content.filter((p: { type: string }) => p.type === "image_url").length : 0), 0);
 
-  // Dua batch berisi 6 gambar (kasus yang gagal di situs live): batch terbaru utuh, batch lama sisa 2.
-  const two = [{ role: "user", content: "lihat semua foto" }, toolMsg(6), { role: "assistant", content: "lanjut" }, toolMsg(6)];
+  // Dua kelompok berisi 6 gambar (kasus yang gagal di situs live): kelompok terbaru utuh, kelompok lama
+  // diganti catatan seluruhnya (dipotong sebagian membuat model mengira isi gambar berubah-ubah).
+  const two = [{ role: "user", content: "lihat semua foto" }, toolMsg(6, "a"), { role: "assistant", content: "lanjut" }, toolMsg(6, "b")];
   const out = limitRequestImages(two as never) as Array<{ content: unknown }>;
-  assert.equal(count(out), MAX_AI_REQUEST_IMAGES);
+  assert.ok(count(out) <= MAX_AI_REQUEST_IMAGES);
   assert.equal(count([out[3]]), 6);
-  assert.equal(count([out[1]]), 2);
-  assert.match(JSON.stringify(out[1]), /tidak dikirim karena batas gambar/);
+  assert.equal(typeof out[1].content, "string");
+  assert.match(String(out[1].content), /gambar lama dihapus/);
 
-  // Tiga batch: yang paling lama menjadi catatan teks saja.
-  const three = [toolMsg(6), toolMsg(6), toolMsg(6)];
+  // Dua kelompok berisi 4 (ukuran kelompok tool bahan sekarang): keduanya utuh.
+  const fours = [toolMsg(4), toolMsg(4)];
+  assert.equal(limitRequestImages(fours as never), fours);
+
+  // Tiga kelompok berisi 4: yang paling lama menjadi catatan teks saja.
+  const three = [toolMsg(4), toolMsg(4), toolMsg(4)];
   const out3 = limitRequestImages(three as never) as Array<{ content: unknown }>;
   assert.equal(count(out3), MAX_AI_REQUEST_IMAGES);
   assert.equal(typeof out3[0].content, "string");
-  assert.match(String(out3[0].content), /gambar lama dihapus/);
 
-  // Lampiran gambar pengguna tidak dipangkas, tetapi ikut dihitung.
+  // Lampiran gambar pengguna tidak dipangkas; kelompok terbaru dipotong bersama labelnya.
   const user = { role: "user", content: [{ type: "text", text: "foto saya" }, img, img, img] };
-  const out4 = limitRequestImages([user, toolMsg(6)] as never) as Array<{ content: unknown }>;
+  const out4 = limitRequestImages([user, toolMsg(6, "c")] as never) as Array<{ content: Array<{ type: string; text?: string }> }>;
   assert.equal(count([out4[0]]), 3);
   assert.equal(count(out4), MAX_AI_REQUEST_IMAGES);
+  const labels = out4[1].content.filter((p) => p.text?.startsWith("Gambar berikut: ")).map((p) => p.text);
+  assert.deepEqual(labels, ["Gambar berikut: c1", "Gambar berikut: c2", "Gambar berikut: c3", "Gambar berikut: c4", "Gambar berikut: c5"]);
+  // Setiap gambar yang tersisa tepat didahului labelnya.
+  out4[1].content.forEach((p, k) => { if (p.type === "image_url") assert.match(String(out4[1].content[k - 1].text), /^Gambar berikut: /); });
 
   // Di bawah batas: tidak diubah.
   const small = [toolMsg(4)];

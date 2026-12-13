@@ -735,8 +735,13 @@ export async function extractImagesFromFile(buffer: Buffer, fileName: string, op
     return true;
   };
 
-  // Filter path hanya berlaku untuk entry arsip tingkat pertama.
-  await scan(buffer, fileName, 0, options.pathFilter?.trim() || undefined);
+  // Filter path hanya berlaku untuk entry arsip tingkat pertama. Path hasil DOCX/PPTX berbentuk
+  // "nama.docx::word/media/image1.png"; AI sering menyalinnya utuh, jadi awalan nama file dibuang
+  // (sebelumnya hasilnya 0 gambar).
+  let pathFilter = options.pathFilter?.trim() || undefined;
+  const ownPrefix = `${fileName}${NESTED_ZIP_SEPARATOR}`.toLowerCase();
+  if (pathFilter?.toLowerCase().startsWith(ownPrefix)) pathFilter = pathFilter.slice(ownPrefix.length) || undefined;
+  await scan(buffer, fileName, 0, pathFilter);
   if (options.pathFilter && !state.images.length && !state.skipped.length) {
     state.skipped.push(`Tidak ada gambar yang cocok dengan path "${options.pathFilter}".`);
   }
