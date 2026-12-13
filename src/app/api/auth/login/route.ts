@@ -87,7 +87,7 @@ export async function POST(req: Request) {
           success: false,
           error: user.passwordHash
             ? "Email atau password salah."
-            : "Akun ini terdaftar lewat Google. Masuk dengan tombol Google di bawah.",
+            : "Akun ini terdaftar lewat Google. Masuk dengan tombol Google, atau pakai Lupa password untuk membuat password.",
         },
         { status: 401 }
       );

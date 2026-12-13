@@ -2105,6 +2105,25 @@ di atas (Resend, `keluhkampus.my.id`) diganti dengan: buat akun email noreply di
 redirect URI `https://keluhkampus.id/api/auth/google/callback`, jalankan hotfix SQL, lalu deploy. Masih belum
 di-commit sampai pemilik meminta.
 
+**Deploy (2026-12-13 malam):** pemilik membuat `noreply@keluhkampus.id` (Email Deliverability Valid), Google Client
+"KeluhKampus Web" (project `keluhkampus`), mengisi env SMTP + Google di Setup Node.js App, dan menjalankan hotfix
+SQL. Commit `a0ebcd0` gagal di CI karena `npm audit` (nodemailer 6 punya celah level tinggi); dinaikkan ke
+nodemailer 10 di `91cefc6`, deploy sukses. Cek langsung: `/login`, `/privasi`, `/ketentuan` 200;
+`/api/auth/google/start` mengalihkan ke Google dengan client ID dan redirect URI `keluhkampus.id` yang benar;
+`/api/auth/verify-otp` menjawab normal. Berkas P5 tidak ikut. Sisa: Branding + Publish app di Google, uji login
+Google dan kirim OTP oleh pemilik, lalu rotasi kunci yang sempat terlihat di screenshot (password noreply, Google
+Client Secret, `AI_API_KEY`, `AUTH_JWT_SECRET`, password database).
+
+**Tambahan 2026-12-13 malam:**
+- Jendela Masuk di navbar (`AuthMenu.tsx`) sebelumnya tidak punya tombol Google dan menutup diri setelah daftar
+  tanpa sesi (mengabaikan `needsVerification`). Diperbaiki di `654e0d4`: tombol Google + langkah kode OTP.
+- **Lupa password mandiri (permintaan pemilik "atur juga fitur lupa password"):** `POST /api/auth/forgot-password`
+  (kirim kode ke email; respons sama walau email tidak terdaftar) dan `POST /api/auth/reset-password`
+  ({email, code, password} → simpan password baru, tandai email terverifikasi, hapus semua sesi lama, langsung
+  masuk). Memakai tabel `email_otps` yang sama (kode membuktikan pemilik email; tanpa perubahan skema/SQL). Email
+  kode reset punya subjek dan teks sendiri. Link "Lupa password?" ada di jendela Masuk dan halaman `/login`. Akun
+  Google-only bisa memakai alur ini untuk mengatur password pertama kali.
+
 ## 40. Log progres 2026-12-13 (tambahan untuk bagian 7)
 
 ### 2026-12-13

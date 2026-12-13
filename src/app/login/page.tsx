@@ -50,9 +50,9 @@ function LoginPageInner() {
   const initialMode = searchParams.get("mode") === "register" ? "register" : "login";
   const googleError = searchParams.get("google_error");
 
-  const { user, loading, login, register, verifyOtp, resendOtp, logout } = useAuth();
+  const { user, loading, login, register, verifyOtp, resendOtp, forgotPassword, resetPassword, logout } = useAuth();
 
-  const [mode, setMode] = useState<"login" | "register" | "otp">(initialMode);
+  const [mode, setMode] = useState<"login" | "register" | "otp" | "forgot" | "reset">(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
@@ -175,6 +175,65 @@ function LoginPageInner() {
     }
   }
 
+  async function submitForgot(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      const result = await forgotPassword(email.trim());
+      if (!result.ok) {
+        setError(result.error || "Gagal mengirim kode.");
+        return;
+      }
+      setEmail(result.email || email.trim());
+      setOtp("");
+      setPassword("");
+      setMode("reset");
+      startResendCooldown();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitReset(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (otp.trim().length !== 6) {
+      setError("Kode 6 digit.");
+      return;
+    }
+    if (password.length < 8) {
+      setError("Password minimal 8 karakter.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await resetPassword(email, otp.trim(), password);
+      if (!result.ok) {
+        setError(result.error || "Gagal mengatur password.");
+        return;
+      }
+      goToTarget();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResendReset() {
+    setError(null);
+    setBusy(true);
+    try {
+      const result = await forgotPassword(email);
+      if (!result.ok) {
+        setError(result.error || "Gagal mengirim ulang kode.");
+        return;
+      }
+      startResendCooldown();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleLogout() {
     setBusy(true);
     await logout();
@@ -222,6 +281,120 @@ function LoginPageInner() {
               Keluar
             </Button>
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (mode === "forgot" || mode === "reset") {
+    const reset = mode === "reset";
+    return (
+      <div className="flex min-h-[calc(100dvh-72px)] items-center justify-center bg-slate-50 px-4 py-8 sm:py-16">
+        <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-xl sm:p-8">
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              setMode(reset ? "forgot" : "login");
+            }}
+            className="-ml-2 inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-sm font-bold text-slate-500 hover:text-blue-600"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            {reset ? "Ganti email" : "Kembali"}
+          </button>
+
+          <div className="mt-4 flex items-center gap-2 text-sm font-medium text-blue-600">
+            <ShieldCheck className="h-4 w-4" />
+            Lupa password
+          </div>
+          <h1 className="mt-2 text-2xl font-black text-slate-900 md:text-3xl">Atur ulang password</h1>
+          <p className="mt-2 text-sm text-slate-600">
+            {reset
+              ? <>Kode sudah dikirim ke <strong>{email}</strong> (kalau terdaftar). Berlaku 10 menit, cek juga folder Spam.</>
+              : "Masukkan email akun kamu. Kami kirim kode untuk mengatur password baru."}
+          </p>
+
+          <form onSubmit={reset ? submitReset : submitForgot} className="mt-6 space-y-4">
+            {!reset ? (
+              <div>
+                <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="forgot-email">Email</label>
+                <input
+                  id="forgot-email"
+                  type="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  placeholder="nama@email.com"
+                  autoComplete="email"
+                  required
+                  className="w-full rounded-xl border border-slate-200 px-4 py-3 text-base outline-none transition focus:border-blue-500 sm:text-sm"
+                />
+              </div>
+            ) : (
+              <>
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="reset-code">Kode dari email</label>
+                  <input
+                    id="reset-code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    value={otp}
+                    onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="123456"
+                    maxLength={6}
+                    required
+                    className="w-full rounded-xl border border-slate-200 px-4 py-3 text-center text-lg tracking-[0.5em] outline-none transition focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="reset-password">Password baru</label>
+                  <div className="relative">
+                    <input
+                      id="reset-password"
+                      type={showPassword ? "text" : "password"}
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                      placeholder="Minimal 8 karakter"
+                      autoComplete="new-password"
+                      minLength={8}
+                      required
+                      className="w-full rounded-xl border border-slate-200 py-3 pl-4 pr-12 text-base outline-none transition focus:border-blue-500 sm:text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((value) => !value)}
+                      aria-label={showPassword ? "Sembunyikan password" : "Tampilkan password"}
+                      className="absolute inset-y-0 right-0 flex w-12 items-center justify-center rounded-r-xl text-slate-400 hover:text-slate-700"
+                    >
+                      {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {error && (
+              <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+                {error}
+              </p>
+            )}
+
+            <Button type="submit" variant="primary" size="md" icon={ArrowRight} isLoading={busy} disabled={busy} className="w-full">
+              {busy ? "Memproses…" : reset ? "Simpan password dan masuk" : "Kirim kode"}
+            </Button>
+          </form>
+
+          {reset && (
+            <div className="mt-6 border-t border-slate-100 pt-3 text-center text-sm">
+              <button
+                type="button"
+                onClick={() => void handleResendReset()}
+                disabled={busy || resendCooldown > 0}
+                className="min-h-11 w-full rounded-xl px-3 py-2.5 font-bold text-blue-600 hover:bg-slate-50 hover:underline disabled:cursor-not-allowed disabled:text-slate-400 disabled:no-underline"
+              >
+                {resendCooldown > 0 ? `Kirim ulang kode (${resendCooldown}s)` : "Kirim ulang kode"}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -417,6 +590,22 @@ function LoginPageInner() {
             </button>
             </div>
           </div>
+
+          {mode === "login" && (
+            <div className="-mt-2 text-right">
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setPassword("");
+                  setMode("forgot");
+                }}
+                className="text-sm font-bold text-blue-600 hover:underline"
+              >
+                Lupa password?
+              </button>
+            </div>
+          )}
 
           {error && (
             <p

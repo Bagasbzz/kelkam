@@ -14,12 +14,14 @@
  *   - POST /api/auth/login (kirim OTP kalau emailVerifiedAt masih null)
  *   - POST /api/auth/resend-otp (kirim ulang, user minta manual)
  *   - POST /api/auth/verify-otp (verifikasi kode)
+ *   - POST /api/auth/forgot-password + /api/auth/reset-password (lupa password;
+ *     kode yang sama membuktikan pemilik email, jadi tidak perlu kolom tujuan terpisah)
  * -----------------------------------------------------------------------------
  */
 
 import crypto from "node:crypto";
 import { prisma } from "@/lib/db/prisma";
-import { sendOtpEmail } from "@/lib/server/email";
+import { sendOtpEmail, type OtpEmailKind } from "@/lib/server/email";
 import { ApiRequestError, enforceRateLimit } from "@/lib/server/request-guards";
 
 const OTP_TTL_MS = 10 * 60 * 1000;
@@ -42,14 +44,14 @@ function generateCode(): string {
  *         "sudah terkirim" dan tidak perlu menampilkan error ke user — lihat
  *         pemakaian di route register/login).
  */
-export async function createAndSendOtp(email: string): Promise<void> {
+export async function createAndSendOtp(email: string, kind: OtpEmailKind = "verify"): Promise<void> {
   const limited = enforceRateLimit(`otp-send:${email}`, { limit: 1, windowMs: RESEND_COOLDOWN_MS });
   if (limited) throw new ApiRequestError(429, "Tunggu sebentar sebelum minta kode baru.");
 
   const code = generateCode();
   const expiresAt = new Date(Date.now() + OTP_TTL_MS);
   await prisma.emailOtp.create({ data: { email, codeHash: hashCode(code), expiresAt } });
-  await sendOtpEmail(email, code);
+  await sendOtpEmail(email, code, kind);
 }
 
 export type VerifyOtpResult =

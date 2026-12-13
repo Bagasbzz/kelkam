@@ -31,9 +31,9 @@ import { ArrowLeft, Eye, EyeOff, LogIn, LogOut, UserRound, X } from "lucide-reac
 import { subscribeLoginModal, useAuth } from "@/components/AuthProvider";
 
 export default function AuthMenu() {
-  const { user, loading, login, register, verifyOtp, resendOtp, logout } = useAuth();
+  const { user, loading, login, register, verifyOtp, resendOtp, forgotPassword, resetPassword, logout } = useAuth();
   const [open, setOpen] = useState(false);
-  const [mode, setMode] = useState<"login" | "register" | "otp">("login");
+  const [mode, setMode] = useState<"login" | "register" | "otp" | "forgot" | "reset">("login");
   const [otp, setOtp] = useState("");
   const [resendCooldown, setResendCooldown] = useState(0);
   const cooldownTimer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -155,6 +155,66 @@ export default function AuthMenu() {
     }
   }
 
+  /** Lupa password langkah 1: minta kode ke email. */
+  async function submitForgot() {
+    setStatus(null);
+    setBusy(true);
+    try {
+      const result = await forgotPassword(email.trim());
+      if (!result.ok) {
+        setStatus(result.error || "Gagal mengirim kode.");
+        return;
+      }
+      setEmail(result.email || email.trim());
+      setOtp("");
+      setPassword("");
+      setMode("reset");
+      startResendCooldown();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Lupa password langkah 2: kode + password baru, lalu langsung masuk. */
+  async function submitReset() {
+    setStatus(null);
+    if (otp.trim().length !== 6) {
+      setStatus("Kode 6 digit.");
+      return;
+    }
+    if (password.length < 8) {
+      setStatus("Password minimal 8 karakter.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await resetPassword(email, otp.trim(), password);
+      if (!result.ok) {
+        setStatus(result.error || "Gagal mengatur password.");
+        return;
+      }
+      finish();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResendReset() {
+    setStatus(null);
+    setBusy(true);
+    try {
+      const result = await forgotPassword(email);
+      if (!result.ok) {
+        setStatus(result.error || "Gagal mengirim ulang kode.");
+        return;
+      }
+      startResendCooldown();
+      setStatus("Kode baru sudah dikirim.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function googleHref() {
     const path = typeof window === "undefined" ? "/" : window.location.pathname + window.location.search;
     const safe = path.startsWith("/") && !path.startsWith("//") ? path : "/";
@@ -195,11 +255,13 @@ export default function AuthMenu() {
             <div className="mb-6 flex items-start justify-between gap-4">
               <div>
                 <h2 id="auth-modal-title" className="text-xl font-black text-slate-900">
-                  {mode === "login" ? "Masuk" : mode === "register" ? "Buat akun" : "Verifikasi email"}
+                  {mode === "login" ? "Masuk" : mode === "register" ? "Buat akun" : mode === "otp" ? "Verifikasi email" : "Atur ulang password"}
                 </h2>
                 <p className="mt-1 text-sm text-slate-500">
-                  {mode === "otp"
+                  {mode === "otp" || mode === "reset"
                     ? <>Kode 6 digit sudah dikirim ke <strong>{email}</strong>. Berlaku 10 menit. Cek juga folder Spam.</>
+                    : mode === "forgot"
+                    ? "Masukkan email akun kamu. Kami kirim kode untuk mengatur password baru."
                     : "Dengan akun, tugas dan laporan kamu tersimpan dan hanya bisa dilihat oleh kamu."}
                 </p>
               </div>
@@ -287,6 +349,124 @@ export default function AuthMenu() {
                   <ArrowLeft className="h-4 w-4" /> Kembali
                 </button>
               </form>
+            ) : mode === "forgot" ? (
+              <form
+                className="space-y-3"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submitForgot();
+                }}
+              >
+                <label className="block text-xs font-black uppercase tracking-wider text-slate-500" htmlFor="auth-forgot-email">
+                  Email
+                </label>
+                <input
+                  id="auth-forgot-email"
+                  type="email"
+                  inputMode="email"
+                  autoComplete="email"
+                  autoCapitalize="none"
+                  required
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  placeholder="nama@email.com"
+                  className="w-full rounded-xl border border-slate-200 px-4 py-3 text-base sm:text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full rounded-xl bg-blue-600 px-4 py-3.5 text-base sm:text-sm font-black text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {busy ? "Memproses…" : "Kirim kode"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatus(null);
+                    setMode("login");
+                  }}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-sm font-bold text-slate-500 hover:bg-slate-50 hover:text-blue-600"
+                >
+                  <ArrowLeft className="h-4 w-4" /> Kembali ke Masuk
+                </button>
+              </form>
+            ) : mode === "reset" ? (
+              <form
+                className="space-y-3"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submitReset();
+                }}
+              >
+                <div>
+                  <label className="block text-xs font-black uppercase tracking-wider text-slate-500" htmlFor="auth-reset-code">
+                    Kode dari email
+                  </label>
+                  <input
+                    id="auth-reset-code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    value={otp}
+                    onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="123456"
+                    maxLength={6}
+                    required
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-4 py-3 text-center text-lg tracking-[0.5em] outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-black uppercase tracking-wider text-slate-500" htmlFor="auth-new-password">
+                    Password baru
+                  </label>
+                  <div className="relative mt-1">
+                    <input
+                      id="auth-new-password"
+                      type={showPassword ? "text" : "password"}
+                      autoComplete="new-password"
+                      required
+                      minLength={8}
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                      placeholder="Minimal 8 karakter"
+                      className="w-full rounded-xl border border-slate-200 py-3 pl-4 pr-12 text-base sm:text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((value) => !value)}
+                      aria-label={showPassword ? "Sembunyikan password" : "Tampilkan password"}
+                      className="absolute inset-y-0 right-0 flex w-12 items-center justify-center rounded-r-xl text-slate-400 hover:text-slate-700"
+                    >
+                      {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                    </button>
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full rounded-xl bg-blue-600 px-4 py-3.5 text-base sm:text-sm font-black text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {busy ? "Memproses…" : "Simpan password dan masuk"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleResendReset()}
+                  disabled={busy || resendCooldown > 0}
+                  className="w-full rounded-xl py-2.5 text-sm font-bold text-blue-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-400"
+                >
+                  {resendCooldown > 0 ? `Kirim ulang kode (${resendCooldown}s)` : "Kirim ulang kode"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatus(null);
+                    setMode("forgot");
+                  }}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-sm font-bold text-slate-500 hover:bg-slate-50 hover:text-blue-600"
+                >
+                  <ArrowLeft className="h-4 w-4" /> Ganti email
+                </button>
+              </form>
             ) : (
               // Form login / register. Teks input 16px di HP agar iPhone tidak memperbesar layar saat mengetik.
               <form
@@ -370,6 +550,21 @@ export default function AuthMenu() {
                     </button>
                   </div>
                 </div>
+                {mode === "login" && (
+                  <div className="-mt-1 text-right">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStatus(null);
+                        setPassword("");
+                        setMode("forgot");
+                      }}
+                      className="text-sm font-bold text-blue-600 hover:underline"
+                    >
+                      Lupa password?
+                    </button>
+                  </div>
+                )}
                 <button
                   type="submit"
                   disabled={busy}

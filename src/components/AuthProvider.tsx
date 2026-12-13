@@ -79,6 +79,10 @@ interface AuthContextValue {
   register: (email: string, password: string, name?: string) => Promise<{ ok: boolean; error?: string; needsVerification?: boolean; email?: string }>;
   verifyOtp: (email: string, code: string) => Promise<{ ok: boolean; error?: string }>;
   resendOtp: (email: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Lupa password langkah 1: kirim kode ke email (respons sama walau email tidak terdaftar). */
+  forgotPassword: (email: string) => Promise<{ ok: boolean; error?: string; email?: string }>;
+  /** Lupa password langkah 2: kode + password baru. Sukses → langsung masuk. */
+  resetPassword: (email: string, code: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
   /**
    * Trigger global login modal dari komponen manapun. Berguna untuk CTA
@@ -201,6 +205,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const forgotPassword = useCallback<AuthContextValue["forgotPassword"]>(async (email) => {
+    try {
+      const resp = await fetch("/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ email }),
+      });
+      const json = await resp.json().catch(() => ({ success: false }));
+      if (!json?.success) return { ok: false, error: json?.error || "Gagal mengirim kode." };
+      return { ok: true, email: json?.email };
+    } catch (error) {
+      return { ok: false, error: getErrorMessage(error, "Gagal mengirim kode.") };
+    }
+  }, []);
+
+  const resetPassword = useCallback<AuthContextValue["resetPassword"]>(async (email, code, password) => {
+    try {
+      const resp = await fetch("/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ email, code, password }),
+      });
+      const json = await resp.json().catch(() => ({ success: false }));
+      if (!json?.success) return { ok: false, error: json?.error || "Gagal mengatur password." };
+      setUser(json.user);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: getErrorMessage(error, "Gagal mengatur password.") };
+    }
+  }, []);
+
   /** Logout: hit /api/auth/logout, lalu clear state lokal. */
   const logout = useCallback(async () => {
     try {
@@ -216,8 +253,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, loading, refresh, login, register, verifyOtp, resendOtp, logout, openLoginModal }),
-    [user, loading, refresh, login, register, verifyOtp, resendOtp, logout, openLoginModal]
+    () => ({ user, loading, refresh, login, register, verifyOtp, resendOtp, forgotPassword, resetPassword, logout, openLoginModal }),
+    [user, loading, refresh, login, register, verifyOtp, resendOtp, forgotPassword, resetPassword, logout, openLoginModal]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

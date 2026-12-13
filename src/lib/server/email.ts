@@ -130,20 +130,29 @@ function escapeHtml(value: string) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-/** Kirim email kode OTP verifikasi. Melempar error kalau pengiriman gagal. */
-export async function sendOtpEmail(to: string, code: string): Promise<void> {
+export type OtpEmailKind = "verify" | "reset";
+
+/** Kirim email kode OTP (verifikasi email atau atur ulang password). Melempar error kalau pengiriman gagal. */
+export async function sendOtpEmail(to: string, code: string, kind: OtpEmailKind = "verify"): Promise<void> {
   if (!isMailerConfigured()) {
     if (process.env.NODE_ENV === "production") {
       throw new Error("SMTP belum dikonfigurasi, kode verifikasi tidak bisa dikirim.");
     }
-    console.warn(`[email-otp] SMTP belum di-set. Kode untuk ${to}: ${code}`);
+    console.warn(`[email-otp] SMTP belum di-set. Kode (${kind}) untuk ${to}: ${code}`);
     return;
   }
 
+  const reset = kind === "reset";
+  const subject = reset ? "Kode atur ulang password KeluhKampus" : "Kode verifikasi KeluhKampus";
+  const intro = reset ? "Kode untuk mengatur ulang password kamu:" : "Kode verifikasi kamu:";
+  const ignore = reset
+    ? "Kode berlaku 10 menit. Kalau kamu tidak meminta atur ulang password, abaikan email ini; password kamu tidak berubah."
+    : "Kode berlaku 10 menit. Kalau kamu tidak meminta ini, abaikan email ini.";
+
   await sendMail({
     to,
-    subject: "Kode verifikasi KeluhKampus",
-    text: `Kode verifikasi kamu: ${code}\n\nKode berlaku 10 menit. Kalau kamu tidak meminta ini, abaikan email ini.`,
-    html: `<p>Kode verifikasi kamu:</p><p style="font-size:28px;font-weight:700;letter-spacing:4px">${escapeHtml(code)}</p><p>Kode berlaku 10 menit. Kalau kamu tidak meminta ini, abaikan email ini.</p>`,
+    subject,
+    text: `${intro} ${code}\n\n${ignore}`,
+    html: `<p>${intro}</p><p style="font-size:28px;font-weight:700;letter-spacing:4px">${escapeHtml(code)}</p><p>${ignore}</p>`,
   });
 }
