@@ -638,6 +638,28 @@ async function extractPdfImages(buffer: Buffer, label: string, maxPages: number)
   }
 }
 
+/**
+ * Urutan media DOCX menurut kemunculan pertama di word/document.xml (lewat r:embed → relationship).
+ * null bila bukan DOCX. Gambar yang tidak dirujuk dokumen ditaruh di akhir oleh pemanggil.
+ */
+async function docxMediaOrder(entries: FlatEntry[]): Promise<Map<string, number> | null> {
+  const doc = entries.find((e) => e.name === "word/document.xml");
+  const rels = entries.find((e) => e.name === "word/_rels/document.xml.rels");
+  if (!doc || !rels) return null;
+  const targets = new Map<string, string>();
+  for (const [tag] of (await rels.text()).matchAll(/<Relationship\b[^>]*>/g)) {
+    const id = /\bId="([^"]+)"/.exec(tag)?.[1];
+    const target = /\bTarget="([^"]+)"/.exec(tag)?.[1];
+    if (id && target) targets.set(id, `word/${target.replace(/^\/?word\//, "").replace(/^\.\//, "")}`);
+  }
+  const order = new Map<string, number>();
+  for (const match of (await doc.text()).matchAll(/r:(?:embed|link|id)="([^"]+)"/g)) {
+    const target = targets.get(match[1]);
+    if (target && !order.has(target)) order.set(target, order.size);
+  }
+  return order;
+}
+
 /** Cocokkan entry ZIP dengan filter path (persis, akhiran, atau folder). */
 function matchesPathFilter(name: string, filter?: string) {
   if (!filter) return true;
@@ -706,6 +728,10 @@ export async function extractImagesFromFile(buffer: Buffer, fileName: string, op
       .filter((e) => !shouldIgnorePath(e.name) && matchesPathFilter(e.name, filter))
       .filter((e) => IMAGE_EXTENSIONS.test(e.name) || (depth === 0 && /\.(docx|pptx|xlsx|pdf)$/i.test(e.name)))
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    // DOCX: urutkan gambar sesuai kemunculannya di dokumen, bukan nama file media
+    // (nama media tidak selalu berurutan, sehingga "gambar 1" bisa saja foto ke-9 di dokumen).
+    const docOrder = await docxMediaOrder(entries).catch(() => null);
+    if (docOrder) candidates.sort((a, b) => (docOrder.get(a.name) ?? Number.MAX_SAFE_INTEGER) - (docOrder.get(b.name) ?? Number.MAX_SAFE_INTEGER));
 
     for (const entry of candidates) {
       const name = `${prefix}${entry.name}`;

@@ -211,3 +211,27 @@ test("Presentasi: foto besar (> 4 MB) di DOCX diperkecil dan tetap masuk, bukan 
     assert.equal(Math.max(info.width, info.height), 1800);
   }
 });
+
+test("gambar DOCX berurutan sesuai dokumen dan lembar kontak memuat beberapa foto dalam satu gambar", async () => {
+  const { createCanvas } = await import("@napi-rs/canvas");
+  const { ImageRun } = await import("docx");
+  const { contactSheet, inspectImage } = await import("../src/lib/server/image-convert.ts");
+  const png = (shade: number) => {
+    const c = createCanvas(200 + shade, 100);
+    const g = c.getContext("2d");
+    g.fillStyle = `rgb(${shade},0,0)`;
+    g.fillRect(0, 0, 200 + shade, 100);
+    return c.toBuffer("image/png");
+  };
+  // Lebar unik per foto agar urutan bisa dikenali dari dimensinya.
+  const widths = [10, 50, 30, 70, 20];
+  const doc = await Packer.toBuffer(new Document({ sections: [{ children: widths.map((w) => new Paragraph({ children: [new ImageRun({ type: "png", data: png(w), transformation: { width: 100, height: 50 } })] })) }] }));
+  const got = await extractImagesFromFile(doc, "urutan.docx", { maxImages: 10 });
+  assert.deepEqual(got.images.map((img) => inspectImage(img.bytes).width), widths.map((w) => 200 + w));
+
+  const sheet = await contactSheet(got.images.slice(0, 4).map((img, i) => ({ bytes: img.bytes, label: String(i + 1) })));
+  const info = inspectImage(sheet);
+  assert.equal(info.mime, "image/jpeg");
+  assert.ok(info.width > 1200 && info.height > 900, `${info.width}x${info.height}`);
+  await assert.rejects(contactSheet([]), /1–4/);
+});

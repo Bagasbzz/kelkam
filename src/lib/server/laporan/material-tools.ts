@@ -17,7 +17,7 @@ import {
 } from "@/lib/server/extract-text";
 import { exportZipForUser, MAX_ZIP_OUTPUT_BYTES, safeZipSegment, type ZipItem } from "@/lib/server/tugas/export-zip";
 import { TOOL_IMAGES_KEY, type AgentAttachment, type ToolImage } from "@/lib/server/agent-runs/engine";
-import { toPng, toVisionImage } from "@/lib/server/image-convert";
+import { contactSheet, toPng, toVisionImage } from "@/lib/server/image-convert";
 import { MAX_MATERIAL_FILE_BYTES } from "@/lib/file-limits";
 
 export interface MaterialRef { id: string; title: string; fileName?: string; fileId?: string; kind: string }
@@ -32,11 +32,14 @@ export interface MaterialToolContext {
 type Result = Record<string, unknown>;
 
 /**
- * Gambar per panggilan tool: separuh batas gambar per permintaan AI (8), supaya dua kelompok berturut-turut
- * masih terlihat utuh. Dengan 6, kelompok pertama terpotong saat kelompok kedua datang dan AI kehilangan
- * isi sebagian foto (uji 2026-12-13: foto 2 dan 5 dari 10 tidak tersebut).
+ * Gambar yang dikirim satu per satu per panggilan tool: separuh batas gambar per permintaan AI (8).
+ * Lebih dari ini ditampilkan sebagai lembar kontak (lihat SHEET_MAX).
  */
 const VIEW_MAX = 4;
+/** Maks. foto per panggilan dalam lembar kontak 2×2 (4 lembar = 4 gambar ke AI). */
+const SHEET_MAX = 16;
+/** Total byte lembar kontak per panggilan. */
+const VISION_SHEET_BYTES = 4 * 1024 * 1024;
 /** Batas file gambar mentah yang masih bisa diperkecil untuk model vision. */
 const VISION_MAX_BYTES = 15 * 1024 * 1024;
 /**
@@ -243,17 +246,36 @@ async function extractMaterialImages(ctx: MaterialToolContext, args: Result): Pr
   ctx.emit(`Mengambil ${r.images.length} gambar dari ${name}`);
   const images: ToolImage[] = [];
   let nextShowFrom: number | undefined;
+  let sheets = false;
   if (args.show !== false) {
     const start = Math.max((Number(args.showFrom) || 1) - 1, 0);
-    let batch = 0;
-    for (const [i, img] of r.images.entries()) {
-      if (i < start || img.bytes.length > VISION_MAX_BYTES) continue;
-      if (images.length >= VIEW_MAX) { nextShowFrom = i + 1; break; }
-      const view = await visionDataUrl(img.bytes);
-      if (!view) continue;
-      if (images.length && batch + view.size > VISION_BATCH_BYTES) { nextShowFrom = i + 1; break; }
-      batch += view.size;
-      images.push({ dataUrl: view.url, label: `gambar ${i + 1} (${img.path})` });
+    const pending = r.images.map((img, i) => ({ img, i })).filter(({ img, i }) => i >= start && img.bytes.length <= VISION_MAX_BYTES);
+    if (pending.length <= VIEW_MAX) {
+      // Sedikit gambar: kirim satu per satu dengan resolusi penuh (sisi 1280 px).
+      let batch = 0;
+      for (const { img, i } of pending) {
+        const view = await visionDataUrl(img.bytes);
+        if (!view) continue;
+        if (images.length && batch + view.size > VISION_BATCH_BYTES) { nextShowFrom = i + 1; break; }
+        batch += view.size;
+        images.push({ dataUrl: view.url, label: `gambar ${i + 1} (${img.path})` });
+      }
+    } else {
+      // Banyak gambar: lembar kontak 2×2 bernomor agar semua terlihat dalam satu langkah (batas 8 gambar per
+      // permintaan AI). Dulu dicicil per kelompok; kelompok lama terhapus dan AI kehilangan isi sebagian foto.
+      sheets = true;
+      let batch = 0;
+      const shown = pending.slice(0, SHEET_MAX);
+      for (let k = 0; k < shown.length; k += 4) {
+        const group = shown.slice(k, k + 4);
+        const bytes = await contactSheet(group.map(({ img, i }) => ({ bytes: img.bytes, label: String(i + 1) }))).catch(() => null);
+        if (!bytes) continue;
+        if (images.length && batch + bytes.length > VISION_SHEET_BYTES) { nextShowFrom = group[0].i + 1; break; }
+        batch += bytes.length;
+        const nums = group.map(({ i }) => i + 1);
+        images.push({ dataUrl: `data:image/jpeg;base64,${bytes.toString("base64")}`, label: `lembar kontak gambar ${nums.join(", ")} (nomor kuning di pojok kiri atas tiap foto)` });
+      }
+      if (!nextShowFrom && pending.length > shown.length) nextShowFrom = pending[shown.length].i + 1;
     }
   }
   let zip: Result | null = null;
@@ -273,8 +295,8 @@ async function extractMaterialImages(ctx: MaterialToolContext, args: Result): Pr
     materialId: m.id, file: name, jumlahGambar: r.images.length, terpotong: r.truncated,
     daftarGambar: r.images.slice(0, 100).map((img, i) => ({ no: i + 1, path: img.path, ukuranKB: Math.max(1, Math.round(img.bytes.length / 1024)), ...(img.width ? { lebar: img.width, tinggi: img.height } : {}), ...(img.page ? { halaman: img.page } : {}) })),
     ...(r.skipped.length ? { dilewati: r.skipped.slice(0, 15) } : {}),
-    ...(images.length ? { gambarDitampilkan: images.length, [TOOL_IMAGES_KEY]: images } : {}),
-    ...(nextShowFrom ? { gambarBerikutnya: `Masih ada gambar lain. Tulis dulu catatan singkat isi tiap gambar yang sedang ditampilkan (gambar lama tidak dikirim ulang ke langkah berikutnya), lalu panggil lagi dengan showFrom=${nextShowFrom}.` } : {}),
+    ...(images.length ? { gambarDitampilkan: images.length, ...(sheets ? { catatanTampilan: "Gambar ditampilkan sebagai lembar kontak 2×2; nomor kuning di tiap foto = kolom no di daftarGambar. Untuk melihat satu foto lebih jelas, panggil lagi dengan path foto itu." } : {}), [TOOL_IMAGES_KEY]: images } : {}),
+    ...(nextShowFrom ? { gambarBerikutnya: `Masih ada gambar lain; panggil lagi dengan showFrom=${nextShowFrom}.` } : {}),
     ...(zip ? { zip, catatanZip: "Tautan ZIP tampil otomatis di chat." } : {}),
   };
 }
@@ -377,7 +399,7 @@ export const MATERIAL_TOOL_DEFS = [
     type: "function" as const,
     function: {
       name: "extractMaterialImages",
-      description: "Ambil gambar dari bahan (screenshot di DOCX/PDF/PPTX, gambar di ZIP). show=true menampilkan maks 4 ke model (showFrom untuk berikutnya). saveZip=true membuat ZIP gambar untuk diunduh user. Path hasilnya dipakai addMaterialFigure.",
+      description: "Ambil gambar dari bahan (screenshot di DOCX/PDF/PPTX, gambar di ZIP). show=true menampilkan gambar ke model (1–4 gambar satu per satu; lebih banyak dalam lembar kontak bernomor, maks 16 per panggilan; showFrom untuk berikutnya; path untuk satu gambar lebih jelas). saveZip=true membuat ZIP gambar untuk diunduh user. Path hasilnya dipakai addMaterialFigure.",
       parameters: {
         type: "object",
         properties: { materialId: materialIdProp, path: { type: "string", description: "Filter folder/file di ZIP (opsional)." }, show: { type: "boolean" }, showFrom: { type: "number" }, saveZip: { type: "boolean" }, fileName: { type: "string" } },

@@ -97,7 +97,8 @@ export async function extractMaterialImages(ownerId: string, fileId: string, fil
   const measured: Candidate[] = images
     .filter((image) => (image.mime === "image/png" || image.mime === "image/jpeg") && image.bytes.length >= 1024 && image.bytes.length <= MAX_MATERIAL_IMAGE_BYTES)
     .filter((image) => !zip || !CODE_ASSET.test(mediaPath(image.path)))
-    .map((image, i) => ({ image, rank: /\.pdf#/i.test(image.path) || zip ? i : order(image.path) }))
+    // DOCX sudah berurutan sesuai dokumen (extractImagesFromFile); nomor nama file hanya untuk PPTX.
+    .map((image, i) => ({ image, rank: /\.pdf#/i.test(image.path) || zip || /\.docx$/i.test(fileName) ? i : order(image.path) }))
     .sort((a, b) => a.rank - b.rank)
     .flatMap(({ image }, index) => {
       try {

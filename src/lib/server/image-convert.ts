@@ -230,3 +230,44 @@ export async function toVisionImage(input: Buffer, maxSide = VISION_MAX_SIDE): P
   ctx.drawImage(img, 0, 0, width, height);
   return { bytes: await canvas.encode("jpeg", 80), mime: "image/jpeg", width, height };
 }
+
+/**
+ * Lembar kontak: beberapa gambar (maks. 4) dalam satu JPEG kisi 2×2, tiap petak diberi nomor besar.
+ * Batas anggaran AI adalah jumlah gambar per permintaan (8), jadi 10–16 foto bisa dilihat sekaligus
+ * dalam 3–4 lembar alih-alih dicicil per kelompok dan saling menghapus.
+ */
+export async function contactSheet(items: { bytes: Buffer; label: string }[], tile = { width: 640, height: 480 }): Promise<Buffer> {
+  if (!items.length || items.length > 4) throw new Error("Lembar kontak berisi 1–4 gambar.");
+  const { createCanvas, loadImage } = await import("@napi-rs/canvas");
+  const cols = items.length === 1 ? 1 : 2;
+  const rows = Math.ceil(items.length / cols);
+  const gap = 8;
+  const canvas = createCanvas(cols * tile.width + (cols + 1) * gap, rows * tile.height + (rows + 1) * gap);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for (const [i, item] of items.entries()) {
+    const x = gap + (i % cols) * (tile.width + gap);
+    const y = gap + Math.floor(i / cols) * (tile.height + gap);
+    try {
+      const header = inspectImage(item.bytes);
+      checkDimensions(header.width, header.height);
+      const img = await loadImage(item.bytes);
+      const scale = Math.min(tile.width / img.width, tile.height / img.height);
+      const w = Math.round(img.width * scale);
+      const h = Math.round(img.height * scale);
+      ctx.drawImage(img, x + (tile.width - w) / 2, y + (tile.height - h) / 2, w, h);
+    } catch {
+      ctx.fillStyle = "#eeeeee";
+      ctx.fillRect(x, y, tile.width, tile.height);
+    }
+    const label = item.label.slice(0, 40);
+    ctx.font = "bold 30px sans-serif";
+    const width = Math.ceil(ctx.measureText(label).width) + 20;
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(x, y, width, 44);
+    ctx.fillStyle = "#ffff00";
+    ctx.fillText(label, x + 10, y + 32);
+  }
+  return canvas.encode("jpeg", 80);
+}
