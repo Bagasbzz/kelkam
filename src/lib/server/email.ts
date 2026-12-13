@@ -21,6 +21,7 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import nodemailer, { type Transporter } from "nodemailer";
+import { renderOtpEmail, type OtpEmailKind } from "@/lib/server/email-templates";
 
 declare global {
   var __keluhkampusMailer: Transporter | undefined;
@@ -126,11 +127,7 @@ export async function sendMail(input: { to: string; subject: string; html: strin
   throw error;
 }
 
-function escapeHtml(value: string) {
-  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-export type OtpEmailKind = "verify" | "reset";
+export type { OtpEmailKind } from "@/lib/server/email-templates";
 
 /** Kirim email kode OTP (verifikasi email atau atur ulang password). Melempar error kalau pengiriman gagal. */
 export async function sendOtpEmail(to: string, code: string, kind: OtpEmailKind = "verify"): Promise<void> {
@@ -141,18 +138,6 @@ export async function sendOtpEmail(to: string, code: string, kind: OtpEmailKind 
     console.warn(`[email-otp] SMTP belum di-set. Kode (${kind}) untuk ${to}: ${code}`);
     return;
   }
-
-  const reset = kind === "reset";
-  const subject = reset ? "Kode atur ulang password KeluhKampus" : "Kode verifikasi KeluhKampus";
-  const intro = reset ? "Kode untuk mengatur ulang password kamu:" : "Kode verifikasi kamu:";
-  const ignore = reset
-    ? "Kode berlaku 10 menit. Kalau kamu tidak meminta atur ulang password, abaikan email ini; password kamu tidak berubah."
-    : "Kode berlaku 10 menit. Kalau kamu tidak meminta ini, abaikan email ini.";
-
-  await sendMail({
-    to,
-    subject,
-    text: `${intro} ${code}\n\n${ignore}`,
-    html: `<p>${intro}</p><p style="font-size:28px;font-weight:700;letter-spacing:4px">${escapeHtml(code)}</p><p>${ignore}</p>`,
-  });
+  const { subject, text, html } = renderOtpEmail(kind, code);
+  await sendMail({ to, subject, text, html });
 }
