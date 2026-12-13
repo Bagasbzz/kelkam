@@ -3,7 +3,7 @@ import { ApiRequestError } from "@/lib/server/request-guards";
 const JSON_CONTENT_TYPE_RE = /^application\/json(?:\s*;|$)/i;
 
 function configuredOrigin(): string {
-  const configured = process.env.AUTH_ORIGIN || process.env.NEXT_PUBLIC_SITE_URL || "https://keluhkampus.my.id";
+  const configured = process.env.AUTH_ORIGIN || process.env.NEXT_PUBLIC_SITE_URL || "https://keluhkampus.id";
   try {
     const url = new URL(configured);
     if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("invalid scheme");

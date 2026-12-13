@@ -64,9 +64,10 @@ const next = require(require.resolve("next", { paths: [appDir] }));
 
 // Path prefix yang ditambahin sama Apache .htaccess rewrite di root domain.
 // Main domain DocumentRoot = /public_html/, jadi request "/" di-rewrite ke
-// "/keluhkampus.my.id/" sebelum sampai ke Passenger. Kita strip prefix di
+// "/<folder domain>/" sebelum sampai ke Passenger. Kita strip prefix di
 // sini supaya Next.js route matching (Next.js gak tau soal subfolder).
-const APP_PATH_PREFIX = "/keluhkampus.my.id";
+// 2026-12-13: domain pindah ke keluhkampus.id; folder lama tetap dikenali.
+const APP_PATH_PREFIXES = ["/keluhkampus.my.id", "/keluhkampus.id"];
 
 const app = next({ dev, dir: appDir });
 const handle = app.getRequestHandler();
@@ -75,9 +76,10 @@ app.prepare()
   .then(() => {
     createServer((req, res) => {
       const parsedUrl = parse(req.url || "/", true);
-      if (parsedUrl.pathname && parsedUrl.pathname.startsWith(APP_PATH_PREFIX)) {
-        parsedUrl.pathname =
-          parsedUrl.pathname.replace(APP_PATH_PREFIX, "") || "/";
+      const prefix = parsedUrl.pathname && APP_PATH_PREFIXES.find((item) =>
+        parsedUrl.pathname === item || parsedUrl.pathname.startsWith(`${item}/`));
+      if (prefix) {
+        parsedUrl.pathname = parsedUrl.pathname.slice(prefix.length) || "/";
       }
       handle(req, res, parsedUrl);
     })

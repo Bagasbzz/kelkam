@@ -50,7 +50,7 @@ jobs:
         run: npm run build
         env:
           NODE_ENV: production
-          NEXT_PUBLIC_SITE_URL: "https://keluhkampus.my.id"
+          NEXT_PUBLIC_SITE_URL: "https://keluhkampus.id"
 
       - name: 📁 Prepare Standalone Bundle
         run: |
@@ -130,7 +130,7 @@ jobs:
           const expected = process.env.EXPECTED_COMMIT;
           for (let attempt = 1; attempt <= 12; attempt++) {
             try {
-              const response = await fetch(`https://keluhkampus.my.id/api/release?expected=${expected}&attempt=${attempt}`, {
+              const response = await fetch(`https://keluhkampus.id/api/release?expected=${expected}&attempt=${attempt}`, {
                 headers: { 'Cache-Control': 'no-cache' },
                 signal: AbortSignal.timeout(15000),
                 redirect: 'error',
@@ -142,7 +142,7 @@ jobs:
               const pages = release.maintenance === true ? ['/login'] : ['/', '/login'];
               if (release.maintenance === true) console.log('Maintenance mode is on: verifying HTML on /login only.');
               for (const pathname of pages) {
-                const page = await fetch(`https://keluhkampus.my.id${pathname}?release-check=${expected}&attempt=${attempt}`, {
+                const page = await fetch(`https://keluhkampus.id${pathname}?release-check=${expected}&attempt=${attempt}`, {
                   headers: { 'Cache-Control': 'no-cache' },
                   signal: AbortSignal.timeout(15000),
                   redirect: 'error',

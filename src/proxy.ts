@@ -165,7 +165,7 @@ async function maintenanceResponse(request: NextRequest, pathname: string) {
 
 export async function proxy(request: NextRequest) {
   const { pathname: rawPathname } = request.nextUrl;
-  // Subdomain super admin (admin.keluhkampus.my.id): beranda subdomain = panel /superadmin.
+  // Subdomain super admin (admin.keluhkampus.id): beranda subdomain = panel /superadmin.
   // Halaman ini sendiri memeriksa super admin; proxy hanya memastikan sudah login.
   const host = (request.headers.get("x-forwarded-host") || request.headers.get("host") || "").split(",")[0].trim().toLowerCase();
   const adminHost = host.startsWith("admin.");

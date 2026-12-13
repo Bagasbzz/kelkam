@@ -92,7 +92,7 @@ async function briefFixture() {
   };
   const exported = {} as { presentationBriefRequest: (req: Request) => Promise<Response>; consultPresentationBrief: (ownerId: string, input: { materialText: string; notes: string }, signal: AbortSignal) => Promise<unknown> };
   runInNewContext(compiled.outputText, { exports: exported, Buffer, Request, Response, require(id: string) { if (!(id in modules)) throw new Error(`Unexpected dependency: ${id}`); return modules[id]; } });
-  const expectedOrigin = new URL(process.env.AUTH_ORIGIN || process.env.NEXT_PUBLIC_SITE_URL || "https://keluhkampus.my.id").origin;
+  const expectedOrigin = new URL(process.env.AUTH_ORIGIN || process.env.NEXT_PUBLIC_SITE_URL || "https://keluhkampus.id").origin;
   const request = (value: unknown, origin = expectedOrigin) => new Request(`${expectedOrigin}/api/presentasi/brief`, { method: "POST", headers: { "Content-Type": "application/json", Origin: origin }, body: JSON.stringify(value) });
   return { hooks, calls, owners, request, handle: exported.presentationBriefRequest, consult: exported.consultPresentationBrief };
 }

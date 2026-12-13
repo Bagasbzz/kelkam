@@ -78,7 +78,7 @@ async function fixture(fetcher: Fetcher = async () => new Response(null, { statu
     "@/components/AuthProvider": { authenticatedFetch: async (url: string, init?: RequestInit) => {
       assert.equal(url, "/api/references/verify");
       clickedRequests++;
-      return post(new Request(`https://keluhkampus.my.id${url}`, { ...init, headers: { ...init?.headers, origin: "https://keluhkampus.my.id", "sec-fetch-site": "same-origin" } }));
+      return post(new Request(`https://keluhkampus.id${url}`, { ...init, headers: { ...init?.headers, origin: "https://keluhkampus.id", "sec-fetch-site": "same-origin" } }));
     } },
   };
   function load(name: string): Record<string, unknown> {
@@ -95,8 +95,8 @@ async function fixture(fetcher: Fetcher = async () => new Response(null, { statu
   }
   const verify = load("./journal-verifier").verifyJournal as (input: { doi?: unknown; issn?: unknown; venue?: unknown }) => Promise<JournalVerificationResult>;
   const post = load("route").POST as (req: Request) => Promise<Response>;
-  const request = (body: unknown = { doi }, headers: Record<string, string> = {}) => post(new Request("https://keluhkampus.my.id/api/references/verify", {
-    method: "POST", headers: { origin: "https://keluhkampus.my.id", "sec-fetch-site": "same-origin", "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body),
+  const request = (body: unknown = { doi }, headers: Record<string, string> = {}) => post(new Request("https://keluhkampus.id/api/references/verify", {
+    method: "POST", headers: { origin: "https://keluhkampus.id", "sec-fetch-site": "same-origin", "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body),
   }));
   return { verify, post, request, calls, load, signOut: () => { signedIn = false; }, breakAuth: () => { authError = true; },
     render(props: Record<string, unknown>) {

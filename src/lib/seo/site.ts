@@ -7,7 +7,7 @@
  * Aturan isi: faktual sesuai fitur yang benar-benar ada, tanpa em dash.
  */
 
-export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://keluhkampus.my.id").replace(/\/$/, "");
+export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://keluhkampus.id").replace(/\/$/, "");
 export const SITE_NAME = "keluhkampus";
 export const SITE_TAGLINE = "Buat laporan dan PPT kuliah dengan AI";
 export const SITE_DESCRIPTION =

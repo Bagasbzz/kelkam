@@ -17,7 +17,7 @@
  *      Dipakai di SEMUA response via async headers().
  *
  * ENVIRONMENT VARIABLES:
- *   - NEXT_PUBLIC_SITE_URL: domain publik (default keluhkampus.my.id).
+ *   - NEXT_PUBLIC_SITE_URL: domain publik (default keluhkampus.id).
  *     Ditambahkan ke CSP connect-src supaya browser boleh fetch dari origin ini.
  *   - NODE_ENV: production / development.
  *     Saat production: CSP pakai 'unsafe-eval' OFF, upgrade-insecure-requests ON.
@@ -47,7 +47,7 @@ const isDevelopment = process.env.NODE_ENV !== "production";
  * browser boleh melakukan fetch cross-origin ke URL ini.
  * Override via NEXT_PUBLIC_SITE_URL kalau deploy ke domain lain.
  */
-const siteOrigin = process.env.NEXT_PUBLIC_SITE_URL || "https://keluhkampus.my.id";
+const siteOrigin = process.env.NEXT_PUBLIC_SITE_URL || "https://keluhkampus.id";
 
 // Semua panggilan AI lewat server; browser tidak boleh menghubungi provider AI langsung.
 

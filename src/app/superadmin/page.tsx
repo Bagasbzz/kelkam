@@ -1,6 +1,6 @@
 /**
  * /superadmin — panel super admin (Tahap 1 + Tahap 4 + Tahap 2).
- * Bisa dibuka di https://admin.keluhkampus.my.id (subdomain dipetakan ke sini oleh proxy) atau /superadmin.
+ * Bisa dibuka di https://admin.keluhkampus.id (subdomain dipetakan ke sini oleh proxy) atau /superadmin.
  * Hanya super admin (isSuperAdmin); akun lain mendapat 404 agar halaman ini tidak terlihat ada.
  */
 import Link from "next/link";
