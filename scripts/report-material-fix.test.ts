@@ -192,3 +192,17 @@ test("ZIP proyek dibaca utuh untuk Laporan: dokumentasi ikut walau kode besar", 
   const source = readFileSync(new URL("../src/lib/server/laporan/assistant.ts", import.meta.url), "utf8");
   assert.match(source, /readFullCodeMaterial\(session\.ownerId, m\)/);
 });
+
+test("sub-bab yang diminta pengguna wajib ditulis pada bab pendek, dan target kata pengguna dipakai", async () => {
+  calls.length = 0;
+  reply = () => `## Pendahuluan\n\n### 1.1 Latar Belakang\n\n${"Kampus perlu fasilitas yang layak. ".repeat(10)}\n\n### 1.2 Tujuan\n\n${"Observasi menilai kondisi fasilitas. ".repeat(10)}`;
+  const project = { ...apaProject([]), intent: intent.classifyReportIntent("Buat laporan observasi sekitar 600 kata, tidak perlu sumber jurnal") };
+  await report.generateChapter(project, { index: 0, total: 3, section: { id: "intro", title: "Pendahuluan", purpose: "Latar belakang", requiredDiagrams: [], subsections: ["1.1 Latar Belakang", "Tujuan"], targetPages: 1 }, previousSummaries: [], mode: "lengkap" });
+  const system = calls[0].messages[0].content;
+  assert.match(system, /Sub-bab WAJIB persis sesuai rencana/);
+  assert.match(system, /"### 1\.1 Latar Belakang", "### 1\.2 Tujuan"/);
+  assert.deepEqual(JSON.parse(calls[0].messages[1].content).bagianIni.subBab, ["Latar Belakang", "Tujuan"]);
+  // 600 kata dibagi 3 bab, bukan "sekitar 300 kata" dari targetPages 1.
+  assert.match(system, /maksimal sekitar 200 kata bagian ini/);
+  assert.doesNotMatch(system, /sekitar 300 kata untuk bab ini/);
+});

@@ -2265,4 +2265,41 @@ Unggahan file besar di hosting asli belum dicoba dengan akun sungguhan.
   dari target 600. File uji (35 MB dan 87 MB) tetap ada di folder unggahan akun pemilik karena belum ada fitur hapus
   file; bisa dihapus lewat cPanel bila perlu.
 
+**Deploy dan uji ulang (2026-12-13, permintaan pemilik "commit, deploy, tes ulang")**
+- Commit `55e18fd` (perbaikan 1–6 di atas), deploy hijau. Uji ulang memunculkan dua masalah lanjutan yang
+  langsung diperbaiki dan di-deploy:
+  - `1c97fd4`, `35fa6dc`: 10 foto tidak lagi error, tetapi AI hanya menyebut 8 dari 10, lalu berputar mengambil
+    ulang (22 langkah) karena foto dicicil per kelompok dan kelompok lama terhapus. Ditambahkan label tepat sebelum
+    tiap gambar, pesan gambar lama dibuang utuh (tidak dipotong sebagian), dan filter path
+    `nama.docx::word/media/x.png` yang disalin AI kini menemukan gambarnya (sebelumnya 0 gambar).
+  - `51fd9f5`: lebih dari 4 foto dikirim sebagai **lembar kontak** 2×2 bernomor (`contactSheet` di
+    `image-convert.ts`, maks 16 foto per panggilan = 4 gambar ke AI, tetap di bawah batas 8). Urutan gambar DOCX
+    kini mengikuti dokumen (`docxMediaOrder`), bukan nama file media: sebelumnya "gambar 1" berisi foto ke-9.
+    Presentasi ikut memakai urutan dokumen.
+- Hasil uji ulang di situs (`51fd9f5`):
+  - DOCX 87 MB terunggah ulang (15 potongan, semua 200; dedup sehingga tidak menambah file). Satu percobaan
+    unggah dari skrip uji berhenti di tengah tanpa pesan (skrip tidak mengulang potongan seperti browser);
+    sisa unggahan itu terhapus otomatis setelah 6 jam.
+  - AI Laporan menyebut 10 dari 10 foto dengan benar dalam 2 langkah (8 detik).
+  - "Tidak perlu sumber jurnal": rencana langsung dieksekusi tanpa minta sumber; draf 3 bab selesai (85 detik).
+  - Revisi subbab "Fasilitas Penunjang" tanpa menyebut nomor: tetap "2.2", bab lain tidak berubah.
+  - Presentasi: 10 dari 10 foto DOCX terambil (sebelumnya 0), disimpan sebagai JPEG 2048×1536 ±0,7 MB.
+  - Saat aplikasi dimulai ulang setelah deploy, `/api/release` sempat 500 sekitar 20–30 detik, lalu normal.
+- Verifikasi lokal: `tsc` bersih, `npm test` 455/455. Data uji di situs (sesi laporan, presentasi, diagram)
+  dihapus, akun logout. OTP dan P5 tetap belum di-commit.
+- Masih terbuka: draf pendek tidak membuat subbab 1.1/1.2/3.1 yang diminta dan menambah subbab sendiri
+  (2.3 Sintesis Hasil); E dan G dari bagian 40.
+
+**Subbab yang diminta pada laporan pendek (2026-12-13, permintaan pemilik "ya, perbaiki")**
+- Akar: bab pendek ditulis dalam satu langkah, dan daftar subbab rencana hanya dikirim ke penulis AI bila bab
+  dipecah per bagian (bab panjang). Untuk laporan dengan target kata, aturan penulisan malah berbunyi "gunakan
+  subheading hanya bila membantu", sehingga AI menghapus 1.1/1.2/3.1 dan menambah 2.3 sendiri. Target kata pengguna
+  juga kalah oleh perkiraan halaman rencana (600 kata menjadi ±900).
+- Perbaikan `generate-report.ts` (`generateChapter`): bila rencana punya subbab, AI wajib menulis persis subbab itu
+  berurutan dengan heading `### N.k Judul`, tanpa menambah atau menghilangkan; daftar subbab ikut di payload
+  (`bagianIni.subBab`). Bila pengguna memberi target kata, tiap bab memakai bagian dari target itu, bukan targetPages.
+- `assistant.ts`: prompt perencana meminta subsections diisi persis sesuai subbab yang disebut pengguna, termasuk
+  laporan pendek; nomor di depan judul subbab ("1.1 Latar Belakang") dibuang saat disimpan karena nomor dibuat sistem.
+- Verifikasi: `tsc` bersih, `npm test` 456/456 (tes baru di `report-material-fix.test.ts`). Belum diuji di situs.
+
 
