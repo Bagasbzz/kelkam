@@ -10,30 +10,33 @@
  *
  * State lokal (tidak di-context supaya modal UI tidak re-render seluruh app):
  *   - open: boolean, modal terbuka?
- *   - mode: "login" | "register"
+ *   - mode: "login" | "register" | "otp" (otp: masukkan kode verifikasi email)
  *   - email, password, name: form values
  *   - status: pesan error/info
  *   - busy: loading state saat submit
  *
  * Mode 'register' menambah field "Nama (opsional)".
  *
- * Note: untuk register, kita panggil /api/auth/register langsung (bukan
- * lewat context's register()) supaya error message dari server ditampilkan
- * dengan lebih presisi.
+ * Login/daftar yang membalas needsVerification pindah ke mode "otp" (sama dengan
+ * halaman /login). Tombol "Masuk dengan Google" mengarah ke /api/auth/google/start
+ * dan kembali ke halaman yang sedang dibuka.
  * -----------------------------------------------------------------------------
  */
 
 "use client";
 
 import { getErrorMessage } from "@/lib/errors";
-import { useEffect, useState } from "react";
-import { Eye, EyeOff, LogIn, LogOut, UserRound, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, Eye, EyeOff, LogIn, LogOut, UserRound, X } from "lucide-react";
 import { subscribeLoginModal, useAuth } from "@/components/AuthProvider";
 
 export default function AuthMenu() {
-  const { user, loading, login, logout } = useAuth();
+  const { user, loading, login, register, verifyOtp, resendOtp, logout } = useAuth();
   const [open, setOpen] = useState(false);
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register" | "otp">("login");
+  const [otp, setOtp] = useState("");
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const cooldownTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
@@ -57,48 +60,105 @@ export default function AuthMenu() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [open]);
 
-  /**
-   * Submit handler. Mode 'register' dipanggil langsung ke /api/auth/register
-   * untuk dapat error message yang lebih presisi dari server.
-   * Mode 'login' pakai context.login() (yang juga update state).
-   */
-  async function submit() {
-    setStatus(null);
-    setBusy(true);
-    const result = mode === "login"
-      ? await login(email, password)
-      : await register(email, password, name);
-    setBusy(false);
-    if (!result.ok) {
-      setStatus(result.error || "Gagal.");
-      return;
-    }
+  useEffect(() => () => {
+    if (cooldownTimer.current) clearInterval(cooldownTimer.current);
+  }, []);
+
+  function startResendCooldown() {
+    setResendCooldown(60);
+    if (cooldownTimer.current) clearInterval(cooldownTimer.current);
+    cooldownTimer.current = setInterval(() => {
+      setResendCooldown((value) => {
+        if (value <= 1) {
+          if (cooldownTimer.current) clearInterval(cooldownTimer.current);
+          return 0;
+        }
+        return value - 1;
+      });
+    }, 1000);
+  }
+
+  function finish() {
     setOpen(false);
     setStatus(null);
     setEmail("");
     setPassword("");
     setName("");
+    setOtp("");
+    setMode("login");
   }
 
-  /**
-   * Direct register call (bypass context) supaya error dari server
-   * bisa ditampilkan apa adanya. Context's register() juga OK tapi
-   * kita mau kontrol penuh di sini.
-   */
-  async function register(email: string, password: string, name?: string) {
+  function goToOtp(target?: string) {
+    setEmail(target || email.trim());
+    setOtp("");
+    setMode("otp");
+    setStatus(null);
+    startResendCooldown();
+  }
+
+  /** Submit login/daftar. Balasan needsVerification → minta kode OTP dulu (sesi belum dibuat). */
+  async function submit() {
+    setStatus(null);
+    setBusy(true);
     try {
-      const resp = await fetch("/api/auth/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({ email, password, name }),
-      });
-      const json = await resp.json().catch(() => ({ success: false }));
-      if (!json?.success) return { ok: false as const, error: json?.error || "Pendaftaran gagal." };
-      return { ok: true as const };
+      const result = mode === "login"
+        ? await login(email.trim(), password)
+        : await register(email.trim(), password, name.trim() || undefined);
+      if (result.needsVerification) {
+        goToOtp(result.email);
+        return;
+      }
+      if (!result.ok) {
+        setStatus(result.error || "Gagal.");
+        return;
+      }
+      finish();
     } catch (error) {
-      return { ok: false as const, error: getErrorMessage(error, "Pendaftaran gagal.") };
+      setStatus(getErrorMessage(error, "Gagal."));
+    } finally {
+      setBusy(false);
     }
+  }
+
+  async function submitOtp() {
+    setStatus(null);
+    if (otp.trim().length !== 6) {
+      setStatus("Kode verifikasi 6 digit.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await verifyOtp(email, otp.trim());
+      if (!result.ok) {
+        setStatus(result.error || "Verifikasi gagal.");
+        return;
+      }
+      finish();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResend() {
+    setStatus(null);
+    setBusy(true);
+    try {
+      const result = await resendOtp(email);
+      if (!result.ok) {
+        setStatus(result.error || "Gagal mengirim ulang kode.");
+        return;
+      }
+      startResendCooldown();
+      setStatus("Kode baru sudah dikirim.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function googleHref() {
+    const path = typeof window === "undefined" ? "/" : window.location.pathname + window.location.search;
+    const safe = path.startsWith("/") && !path.startsWith("//") ? path : "/";
+    return `/api/auth/google/start?redirect=${encodeURIComponent(safe)}`;
   }
 
   return (
@@ -135,10 +195,12 @@ export default function AuthMenu() {
             <div className="mb-6 flex items-start justify-between gap-4">
               <div>
                 <h2 id="auth-modal-title" className="text-xl font-black text-slate-900">
-                  {mode === "login" ? "Masuk" : "Buat akun"}
+                  {mode === "login" ? "Masuk" : mode === "register" ? "Buat akun" : "Verifikasi email"}
                 </h2>
                 <p className="mt-1 text-sm text-slate-500">
-                  Dengan akun, tugas dan laporan kamu tersimpan dan hanya bisa dilihat oleh kamu.
+                  {mode === "otp"
+                    ? <>Kode 6 digit sudah dikirim ke <strong>{email}</strong>. Berlaku 10 menit. Cek juga folder Spam.</>
+                    : "Dengan akun, tugas dan laporan kamu tersimpan dan hanya bisa dilihat oleh kamu."}
                 </p>
               </div>
               <button
@@ -176,6 +238,55 @@ export default function AuthMenu() {
                   <LogOut className="h-4 w-4" /> Keluar
                 </button>
               </div>
+            ) : mode === "otp" ? (
+              <form
+                className="space-y-3"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submitOtp();
+                }}
+              >
+                <label className="block text-xs font-black uppercase tracking-wider text-slate-500" htmlFor="auth-otp">
+                  Kode verifikasi
+                </label>
+                <input
+                  id="auth-otp"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  autoFocus
+                  value={otp}
+                  onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="123456"
+                  maxLength={6}
+                  required
+                  className="w-full rounded-xl border border-slate-200 px-4 py-3 text-center text-lg tracking-[0.5em] outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full rounded-xl bg-blue-600 px-4 py-3.5 text-base sm:text-sm font-black text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {busy ? "Memproses…" : "Verifikasi"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleResend()}
+                  disabled={busy || resendCooldown > 0}
+                  className="w-full rounded-xl py-2.5 text-sm font-bold text-blue-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-400"
+                >
+                  {resendCooldown > 0 ? `Kirim ulang kode (${resendCooldown}s)` : "Kirim ulang kode"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatus(null);
+                    setMode("login");
+                  }}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-sm font-bold text-slate-500 hover:bg-slate-50 hover:text-blue-600"
+                >
+                  <ArrowLeft className="h-4 w-4" /> Kembali
+                </button>
+              </form>
             ) : (
               // Form login / register. Teks input 16px di HP agar iPhone tidak memperbesar layar saat mengetik.
               <form
@@ -185,6 +296,23 @@ export default function AuthMenu() {
                   void submit();
                 }}
               >
+                <a
+                  href={googleHref()}
+                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-50"
+                >
+                  <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden="true">
+                    <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.47c-.28 1.5-1.13 2.77-2.4 3.62v3.01h3.88c2.27-2.09 3.58-5.17 3.58-8.66z" />
+                    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.01c-1.08.72-2.45 1.15-4.05 1.15-3.11 0-5.75-2.1-6.69-4.92H1.3v3.09C3.26 21.3 7.3 24 12 24z" />
+                    <path fill="#FBBC05" d="M5.31 14.31A7.2 7.2 0 0 1 4.9 12c0-.8.14-1.57.4-2.31V6.6H1.3A11.99 11.99 0 0 0 0 12c0 1.94.46 3.77 1.3 5.4l4.01-3.09z" />
+                    <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.44-3.44C17.94 1.19 15.23 0 12 0 7.3 0 3.26 2.7 1.3 6.6l4.01 3.09c.94-2.82 3.58-4.94 6.69-4.94z" />
+                  </svg>
+                  Masuk dengan Google
+                </a>
+                <div className="flex items-center gap-3 text-xs font-medium text-slate-400">
+                  <div className="h-px flex-1 bg-slate-200" />
+                  atau
+                  <div className="h-px flex-1 bg-slate-200" />
+                </div>
                 {mode === "register" && (
                   <div>
                     <label className="block text-xs font-black uppercase tracking-wider text-slate-500" htmlFor="auth-name">
