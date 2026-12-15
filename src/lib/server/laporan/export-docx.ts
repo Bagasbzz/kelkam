@@ -68,7 +68,9 @@ export interface SessionDocxResult {
 
 export async function exportSessionDocx(input: SessionDocxInput): Promise<SessionDocxResult> {
   const intent = normalizeReportIntent(input.brief.intent);
-  const scoped = intent.outputMode !== "full_report" || intent.explicit.scope;
+  // Ekspor sebagian (tanpa sampul/BAB) hanya untuk mode non-laporan atau bagian tertentu yang diminta.
+  // Target kata saja ("sekitar 600 kata") tetap laporan utuh: sampul, logo, dan penomoran BAB dipertahankan.
+  const scoped = intent.outputMode !== "full_report" || intent.scope.requestedSections.length > 0;
   const omitAssets = intent.diagrams === "omit" || intent.outputMode === "citations_only";
   const diagrams = omitAssets ? [] : input.diagrams;
   const figures = omitAssets ? [] : input.figures || [];

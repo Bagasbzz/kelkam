@@ -61,3 +61,19 @@ test("open strokes export without fill and two-tone titles export as colored run
   const process = await zip.file(`ppt/slides/slide${DESIGN_LAYOUT_IDS.indexOf("process") + 1}.xml`)!.async("string");
   assert.match(process, /prstDash val="dash"|<a:prstDash val="dash"\/>/);
 });
+
+test("every kit shows the campus logo on cover and closing, inside the slide", () => {
+  const logo = "cmlogo0000000000000000000";
+  for (const template of KIT_TEMPLATES) {
+    const deck = deckFor(template.id);
+    deck.design = { ...deck.design!, logo };
+    deck.slides.forEach((item, index) => {
+      const scene = sceneFor(deck, index);
+      const logos = scene.elements.filter((element) => element.type === "image" && element.fileId === logo);
+      if (item.layout !== "cover" && item.layout !== "closing") return;
+      assert.equal(logos.length, 1, `${template.id} ${item.layout} logo`);
+      const box = logos[0];
+      assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.w <= 13.34 && box.y + box.h <= 7.5, `${template.id} ${item.layout} di dalam slide`);
+    });
+  }
+});

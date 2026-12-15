@@ -2373,5 +2373,31 @@ ulang dan sampul terisi otomatis; database logo kampus sekitar 30 kampus, wajib 
 - Verifikasi lokal: `tsc` bersih, `npm test` 461/461, `security:check` lolos, `npm audit --omit=dev
   --audit-level=high` lolos. Cek visual `/profil` belum bisa di lokal (database lokal mati), dilakukan di situs
   setelah deploy.
-- Belum: pemilik menjalankan SQL hotfix, commit dan deploy, lalu uji di situs (isi profil UM Palembang, laporan
-  pendek tanpa ditanya nama/NIM/kampus, logo di DOCX dan sampul presentasi), dan hapus data uji.
+- 2026-12-15: pemilik menjalankan SQL hotfix di `keluhkam_kamp` (SQL executed). Commit `1a9615c` (tanpa berkas
+  P5), deploy hijau, `/api/release` menunjukkan `1a9615c`.
+- Uji situs tanpa login: logo `/kampus/*.png` 200 image/png, `/profil` mengarah ke `/login?redirect=%2Fprofil`,
+  GET/PUT `/api/profile` tanpa sesi 401, beranda 200.
+- Belum: uji dengan akun (isi profil UM Palembang, laporan pendek tanpa ditanya nama/NIM/kampus, logo di DOCX dan
+  sampul presentasi). Password akun pemilik dari chat lama tidak dipakai lagi; uji ini dilakukan pemilik.
+
+**Audit langsung di situs (2026-12-15, permintaan pemilik "audit langsung ke webnya, tes semua")**
+- Login akun pemilik lewat API (cookie di luar repo, dihapus setelah uji). Profil awal kosong.
+- Profil: slug palsu, kolom asing (`role`), semester 40, logo bukan milik akun semuanya ditolak 400; Origin asing
+  403; simpan valid 200; `/profil` 200 saat login.
+- Laporan: permintaan "laporan praktikum ... sekitar 400 kata, 3 bab, tanpa sumber jurnal" tanpa menyebut
+  identitas. AI langsung menyusun rencana sampul berisi nama, NIM, UM Palembang, fakultas, prodi, dan dosen dari
+  profil, tanpa bertanya. Draf selesai (audit AI per bab dilewati karena pemeriksaan otomatis bersih, sesuai desain).
+- **Temuan 1 (bug lama, diperbaiki):** ekspor DOCX laporan utuh dengan target kata ("sekitar 400 kata") keluar
+  **tanpa sampul, tanpa logo, dan tanpa penomoran BAB**, karena `export-docx.ts` menganggap `intent.explicit.scope`
+  (yang juga diset oleh target kata) sebagai ekspor sebagian. Kini ekspor sebagian hanya untuk mode non-laporan
+  atau bagian tertentu yang diminta (`requestedSections`). Penulisan tetap memperlakukan target kata sebagai
+  laporan pendek. Tes baru di `report-figures.test.ts`.
+- Presentasi dari laporan (lewat `/chat` seperti UI): 5 slide, sampul berisi nama, NIM, prodi, dosen; AI mengisi
+  `design.institution` = UM Palembang; `design.logo` = salinan logo UM Palembang milik pengguna (hash sama).
+  Catatan: `/generate` adalah jalur lama tanpa akses laporan tertaut (UI memakai `/chat`), bukan bug.
+- **Temuan 2 (bug lama, diperbaiki):** logo tidak masuk PPTX karena hanya kit `korporat` dan `seminar` yang
+  menggambar `design.logo`. Enam kit lain (denim, kliping, vintage, penelitian, geometris, cat air) kini
+  menampilkan logo di sampul dan penutup: tengah atas untuk tata letak tengah, pojok kartu untuk vintage, pojok
+  kertas berseberangan dengan kupu-kupu untuk kliping, ujung garis atas sebelum kapsul institusi untuk penelitian.
+  Dicek visual lewat render sampul/penutup ke PNG; tes baru di `presentation-kits.test.ts`.
+- Verifikasi lokal: `tsc` bersih, `npm test` 463/463.

@@ -191,6 +191,12 @@ interface KitSpec {
 }
 
 const info = (c: KitCtx) => c.slide.body.slice(1, 4);
+/** Logo kampus (design.logo, mis. dari halaman Profil) di sampul/penutup; posisi ditentukan tiap kit. */
+const coverLogo = (c: KitCtx, b: Bounds) => {
+  if (c.design.logo) c.els.push({ type: "image", fileId: c.design.logo, role: "cutout", alt: "Logo", ...b, crop: "contain" });
+};
+/** Logo di tengah atas untuk sampul yang tersusun di tengah (di atas eyebrow). */
+const centeredLogo = (c: KitCtx, y: number, s: number) => coverLogo(c, { x: (W - s) / 2, y, w: s, h: s });
 
 // --- 1. Scrapbook denim -------------------------------------------------------
 const denim: KitSpec = {
@@ -253,6 +259,7 @@ const denim: KitSpec = {
   cover(c, closing) {
     const { t } = c;
     const box = { x: 2.3, y: closing ? 2.5 : 2.05, w: W - 4.6, h: closing ? 1.8 : 2.5 };
+    centeredLogo(c, closing ? 0.85 : 0.5, 0.9);
     c.eyebrow({ x: box.x, y: box.y - 0.55, w: box.w, h: 0.5 }, 20, { align: "center", color: t.primary });
     const title = c.title(box, closing ? 72 : 66, { color: t.deep, align: "center", upper: true });
     const bottom = title ? title.y + c.linesHeight(title) + 0.25 : box.y + box.h;
@@ -310,6 +317,8 @@ const kliping: KitSpec = {
   cover(c, closing) {
     const { t } = c;
     // Judul huruf tempel: tiap huruf di atas ubin bulat/kotak krem.
+    // Logo di pojok atas kertas, berseberangan dengan kupu-kupu dan kilau (ikut c.flip).
+    coverLogo(c, { x: c.flip ? 1.1 : W - 2.0, y: 0.75, w: 0.85, h: 0.85 });
     c.eyebrow({ x: 1.8, y: 1.15, w: W - 3.6, h: 0.5 }, 20, { align: "center", color: t.deep });
     const spacing = closing ? 14 : 12;
     const title = c.title({ x: 1.4, y: 1.75, w: W - 2.8, h: 3.0 }, closing ? 76 : 70, { color: t.deep, align: "center", spacing });
@@ -395,6 +404,8 @@ const vintage: KitSpec = {
     c.photo(seal, "ellipse");
     const sp = (x: number, y: number, s: number) => c.poly(x, y, s, s, t.accent, S.sparkle());
     sp(card.x + card.w - 0.9, card.y + card.h - 0.4, 1.1); sp(card.x + card.w - 1.5, card.y + card.h + 0.35, 0.6);
+    // Logo di pojok kiri atas kartu, di bawah cincin dan di kiri klip kertas.
+    coverLogo(c, { x: card.x + 0.3, y: card.y + 0.3, w: 0.75, h: 0.75 });
     c.eyebrow({ x: card.x + 0.6, y: card.y + 0.55, w: card.w - 1.2, h: 0.5 }, 20, { color: t.primary, align: "center" });
     const title = c.title({ x: card.x + 0.45, y: card.y + (c.slide.eyebrow ? 1.1 : 0.8), w: card.w - 0.9, h: closing ? 2.6 : 2.7 }, closing ? 66 : 58, { color: t.text, align: "center" });
     const bottom = title ? title.y + c.linesHeight(title) + 0.2 : card.y + 3.6;
@@ -540,7 +551,10 @@ const penelitian: KitSpec = {
     // Garis kontur bergelombang di kanan, garis tipis atas-bawah, kapsul merek dan kapsul gradien.
     const lines = role === "content" ? 9 : 14;
     for (let i = 0; i < lines; i++) c.stroke(W * 0.48, 0.9 + i * 0.36, W * 0.55, 2.4, mix(t.primary, t.bg, 0.78), S.wave(1.3, i * 0.32, 0.6), 0.9);
-    c.line(0, 0.62, W - 3.0, 0, t.text, 1.2);
+    // Sampul/penutup: logo di ujung garis atas, tepat sebelum kapsul institusi (garis dipendekkan).
+    const logo = !!c.design.logo && (role === "cover" || role === "closing");
+    c.line(0, 0.62, W - (logo ? 4.0 : 3.0), 0, t.text, 1.2);
+    if (logo) coverLogo(c, { x: W - 3.85, y: 0.24, w: 0.76, h: 0.76 });
     c.line(1.8, H - 0.62, W - 1.8, 0, t.text, 1.2);
     c.shape("polygon", W - 2.9, 0.35, 3.2, 0.55, t.primary, { points: S.roundRect(3.2, 0.55, 0.27), gradient: { to: t.accent, angle: 0 } });
     if (c.design.institution) c.text(c.design.institution.toUpperCase(), { x: W - 2.6, y: 0.47, w: 2.4, h: 0.3 }, 11, { color: "FFFFFF", bold: true });
@@ -630,6 +644,7 @@ const geometris: KitSpec = {
   frame(_c, b) { return S.roundRect(b.w, b.h, 0.35); },
   cover(c, closing) {
     const { t } = c;
+    centeredLogo(c, 0.45, 0.85);
     c.eyebrow({ x: 2, y: 1.4, w: W - 4, h: 0.5 }, 20, { align: "center", color: t.accentText });
     const title = c.title({ x: 1.9, y: 1.95, w: W - 3.8, h: 2.7 }, closing ? 70 : 66, { color: t.primary, align: "center", accent: mix(t.accent, t.primary, 0.35) });
     const y = title ? title.y + c.linesHeight(title) + 0.25 : 4.6;
@@ -681,6 +696,7 @@ const catair: KitSpec = {
   cover(c, closing) {
     const { t } = c;
     const ink = mix(t.primary, "000000", 0.35);
+    centeredLogo(c, 0.5, 0.9);
     c.eyebrow({ x: 2, y: 1.5, w: W - 4, h: 0.6 }, 26, { align: "center", color: "FFFFFF" });
     const title = c.title({ x: 1.2, y: 2.0, w: W - 2.4, h: 2.6 }, closing ? 92 : 88, { color: "FFFFFF", align: "center", outline: { color: ink, width: 2 }, shadow: { color: ink, dx: 0.04, dy: 0.05 } });
     const y = title ? title.y + c.linesHeight(title) + 0.2 : 4.6;

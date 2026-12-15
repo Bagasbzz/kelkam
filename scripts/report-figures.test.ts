@@ -256,3 +256,12 @@ test("a single requested report section exports without a whole-report cover or 
   assert.equal(state.renders[0].options!.profile!.cover, null);
   assert.equal(state.renders[0].options!.profile!.includeToc, false);
 });
+
+test("a full report with only a word target keeps its cover and chapter numbering", async () => {
+  const state = await mockedSessionExport();
+  const intent = intentHelpers.classifyReportIntent("Buatkan laporan praktikum Basis Data sekitar 400 kata, 3 bab, tanpa sumber jurnal");
+  assert.equal(intent.explicit.scope, true);
+  await state.run({ sessionId: "session", ownerId: "owner", title: "Laporan", draft: "## Pendahuluan\nIsi.", brief: { intent }, diagrams: [] });
+  assert.equal(state.renders[0].options!.numberChapters, true);
+  assert.ok(state.renders[0].options!.profile!.cover, "laporan utuh dengan target kata tetap punya sampul");
+});
