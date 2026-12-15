@@ -1,3 +1,4 @@
+import { profileLogoFileId } from "@/lib/server/profile";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -16,10 +17,19 @@ import { documentFigures, keepFiguresWhole, placeApprovedFigures } from "./figur
 type Transaction = Prisma.TransactionClient;
 
 /** Files the user already attached; the AI may place these on slides without a paid image job. */
-const attachedArt = (state: PresentationEnvelope) => new Set([
+const attachedArt = (state: PresentationEnvelope, extra: readonly (string | null)[] = []) => new Set([
+  ...extra.filter((id): id is string => Boolean(id)),
   ...(state.source?.figures ?? []).map((item) => item.fileId),
   ...(state.materials ?? []).flatMap((item) => [item.fileId, ...(item.images ?? []).map((image) => image.fileId)]),
 ]);
+
+/** Logo kampus dari halaman Profil (file milik pengguna), atau null. Tidak pernah menggagalkan alur presentasi. */
+async function profileLogo(ownerId: string): Promise<string | null> {
+  return profileLogoFileId(ownerId).catch((error) => {
+    console.warn("[presentasi] logo profil tidak tersedia:", error);
+    return null;
+  });
+}
 
 /** Logo candidate found in the attached documents (first one wins). */
 export function detectedLogo(state: PresentationEnvelope): string | undefined {
@@ -115,6 +125,7 @@ export async function restorePresentation(ownerId: string, projectId: string, ba
 }
 
 export async function resolvePresentationProposal(ownerId: string, projectId: string, baseRevision: number, action: "accept" | "discard", runId: string) {
+  const ownLogo = action === "accept" ? await profileLogo(ownerId) : null;
   return prisma.$transaction(async (tx) => {
     const state = await lockedProject(tx, ownerId, projectId);
     assertRevision(state, baseRevision);
@@ -122,7 +133,7 @@ export async function resolvePresentationProposal(ownerId: string, projectId: st
     if (state.proposal.runId !== runId) throw new PresentationError(409, "Proposal sudah berubah. Muat ulang pratinjau sebelum melanjutkan.");
     if (action === "accept") {
       assertRevision(state, state.proposal.baseRevision);
-      await validatePresentationArt(ownerId, projectId, state.proposal.deck, state.deck, tx, "generated", attachedArt(state));
+      await validatePresentationArt(ownerId, projectId, state.proposal.deck, state.deck, tx, "generated", attachedArt(state, [ownLogo]));
       return writeProject(tx, ownerId, nextEnvelope(state, state.proposal.deck));
     }
     const { proposal, ...current } = state;
@@ -450,6 +461,7 @@ export async function finishDraftDeck(ownerId: string, projectId: string, runId:
 }
 
 export async function commitPresentationRun(ownerId: string, projectId: string, runId: string, output: unknown, claimToken: string, evidenceText = "") {
+  const ownLogo = await profileLogo(ownerId);
   return prisma.$transaction(async (tx) => {
     const state = await lockedProject(tx, ownerId, projectId);
     const runs = await tx.$queryRaw<Array<{ meta: unknown; status: string; control: string | null; lockToken: string | null }>>`
@@ -494,11 +506,11 @@ export async function commitPresentationRun(ownerId: string, projectId: string, 
         return { ...slide, visual: { motif: slide.visual.motif, background: slide.visual.background } };
       });
     }
-    // The campus logo from the attached document is used even when the AI did not pick it.
-    const logo = detectedLogo(state);
+    // The campus logo from the attached document is used even when the AI did not pick it; otherwise the profile logo.
+    const logo = detectedLogo(state) ?? ownLogo ?? undefined;
     if (deck.design && !deck.design.logo && logo) deck = { ...deck, design: { ...deck.design, logo } };
     if (!deck.design) delete deck.design;
-    await validatePresentationArt(ownerId, projectId, deck, state.deck, tx, "generated", attachedArt(state));
+    await validatePresentationArt(ownerId, projectId, deck, state.deck, tx, "generated", attachedArt(state, [ownLogo]));
     const proposedRevision = state.revision + 1;
     await writeProject(tx, ownerId, { ...state, proposal: { runId, baseRevision: state.revision, deck } });
     await tx.agentRun.updateMany({

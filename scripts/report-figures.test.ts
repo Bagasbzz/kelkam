@@ -201,6 +201,13 @@ async function mockedSessionExport() {
       buildDocxDocument: (draft: string, options: Parameters<typeof buildDocxDocument>[1]) => { renders.push({ draft, options }); return {}; },
     },
     "./svg-raster": { svgToPngServer: async (svg: string) => { rasters.push(svg); return Buffer.from(svg); } },
+    // Profil kosong: sampul memakai brief apa adanya dan tidak ada logo (lihat user-profile.test.ts).
+    sharp: () => { throw new Error("sharp tidak boleh dipanggil tanpa logo profil"); },
+    "@/lib/server/profile": {
+      loadProfileContext: async () => ({ profile: null, prompt: "" }),
+      applyProfileDefaults: <T,>(brief: T) => brief,
+      loadProfileLogo: async () => null,
+    },
   };
   runInNewContext(compiled.outputText, { exports, Uint8Array, console: { warn() {}, info() {} }, require(name: string) {
     assert.ok(Object.hasOwn(modules, name), `Unexpected export dependency ${name}`);

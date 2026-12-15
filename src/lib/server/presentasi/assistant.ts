@@ -3,12 +3,13 @@ import { prisma } from "@/lib/db/prisma";
 import { AI_MODEL_DEFAULT } from "@/lib/ai/client";
 import { stableNonce, UNTRUSTED_DATA_NOTICE, wrapUntrusted } from "@/lib/ai/guard";
 import { deckSchema, slideSchema } from "@/lib/presentation/model";
-import { createAgentRun, type AgentDriver, type AgentRunRef, type Msg } from "@/lib/server/agent-runs/engine";
+import { createAgentRun, type AgentDriver, type AgentRunRef, type AgentStateBlock, type Msg } from "@/lib/server/agent-runs/engine";
 import { appendChatMessage, commitPresentationRun, finishDraftDeck, readDeckAuditRound, saveDeckAuditRound, getPresentation, parseRunOperation, readPresentationState, snapshotPresentation } from "./repository";
 import { PresentationError, type RunOperation } from "./state";
 import { listImageJobs } from "@/lib/server/image-jobs";
 import { deckAuditNote, deckFixMessage, MAX_DECK_FIX_ROUNDS, reviewDeck } from "./deck-review";
 import { runWithAiOwner } from "@/lib/server/ai-budget";
+import { loadProfileContext } from "@/lib/server/profile";
 import { ASK_USER_TOOL, CHAT_MAX_STEPS, CHAT_TOOLS, CHAT_TOOL_NAMES, chatStateBlocks, chatSystemPrompt, FINISH_DECK_TOOL, chatToolLabel, evidenceFrom, runChatTool } from "./chat";
 
 const COMMIT_TOOL = {
@@ -49,6 +50,20 @@ async function loadChatInput(run: AgentRunRef, availableArt: { fileId: string | 
 }
 
 // Chat turns add read/plan/ask tools. Spending on images stays a separate, user-approved step.
+/** Blok status per run (chat atau generate/revise) tanpa profil; profil ditambahkan di stateBlocks. */
+async function baseStateBlocks(run: AgentRunRef): Promise<AgentStateBlock[]> {
+  const { operation, availableArt, proposed } = await loadPromptInputs(run);
+  if (operation.operation === "chat") return chatStateBlocks(await loadChatInput(run, availableArt, proposed), run.id);
+  const project = await getPresentation(run.ownerId, run.sessionId);
+  const wrap = (label: string, content: unknown, maxChars: number) => wrapUntrusted(label, JSON.stringify(content), { maxChars, nonce: stableNonce(run.id, label) });
+  return [
+    { key: "status", text: proposed ? "Proposal sudah disiapkan. Jangan panggil tool lagi. Sampaikan ringkasan singkat dan minta pengguna meninjau pratinjau sebelum menerima." : "Panggil tool saat hasil valid siap. Jika ditolak, perbaiki sekali tanpa melanggar aturan." },
+    { key: "deck", text: wrap("Deck saat ini", project.deck, 100000) },
+    { key: "gambar", text: wrap("Aset gambar selesai milik pengguna untuk presentasi ini", availableArt, 16000) },
+    { key: "permintaan", text: wrap("Permintaan dan bahan pengguna", operation, 50000) },
+  ];
+}
+
 export const presentasiAgentDriver: AgentDriver = {
   kind: "presentasi",
   tools: [COMMIT_TOOL, ...CHAT_TOOLS],
@@ -78,18 +93,14 @@ export const presentasiAgentDriver: AgentDriver = {
     ].join("\n\n");
   },
   async stateBlocks(run) {
-    const { operation, availableArt, proposed } = await loadPromptInputs(run);
-    if (operation.operation === "chat") return chatStateBlocks(await loadChatInput(run, availableArt, proposed), run.id);
-    const project = await getPresentation(run.ownerId, run.sessionId);
-    const wrap = (label: string, content: unknown, maxChars: number) => wrapUntrusted(label, JSON.stringify(content), { maxChars, nonce: stableNonce(run.id, label) });
-    return [
-      { key: "status", text: proposed ? "Proposal sudah disiapkan. Jangan panggil tool lagi. Sampaikan ringkasan singkat dan minta pengguna meninjau pratinjau sebelum menerima." : "Panggil tool saat hasil valid siap. Jika ditolak, perbaiki sekali tanpa melanggar aturan." },
-      { key: "deck", text: wrap("Deck saat ini", project.deck, 100000) },
-      { key: "gambar", text: wrap("Aset gambar selesai milik pengguna untuk presentasi ini", availableArt, 16000) },
-      { key: "permintaan", text: wrap("Permintaan dan bahan pengguna", operation, 50000) },
-    ];
+    const blocks = await baseStateBlocks(run);
+    // Profil pengguna (nama, kampus, prodi) supaya sampul terisi tanpa bertanya ulang.
+    const { prompt } = await loadProfileContext(run.ownerId);
+    if (prompt) blocks.push({ key: "profil", text: wrapUntrusted("user_profile", prompt, { maxChars: 4000, nonce: stableNonce(run.id, "user_profile") }) });
+    return blocks;
   },
   describeToolCall: (name) => chatToolLabel(name) ?? "Memvalidasi dan menyiapkan pratinjau presentasi...",
+
   async runTool(name, args, ctx) {
     if (name !== "commit_deck") {
       if (!CHAT_TOOL_NAMES.has(name)) throw new PresentationError(400, "Tool tidak tersedia.");

@@ -11,6 +11,8 @@ import { listImageJobs } from "@/lib/server/image-jobs";
 import { readUpload, saveUpload } from "@/lib/storage/upload";
 import { buildDocxDocument, docxFileName, DOCX_PRESETS, parseFormatRules, presetForDocumentType } from "@/utils/markdown-docx-exporter";
 import { svgToPngServer } from "./svg-raster";
+import sharp from "sharp";
+import { applyProfileDefaults, loadProfileContext, loadProfileLogo } from "@/lib/server/profile";
 import { normalizeReportIntent, type ReportIntent } from "@/lib/report/report-intent";
 import { isDiagramType, type DiagramEdge, type DiagramNode } from "@/lib/types/diagram";
 import { renderDiagramForPrint } from "@/lib/uml/print";
@@ -145,6 +147,10 @@ export async function exportSessionDocx(input: SessionDocxInput): Promise<Sessio
   if (insertedTitles.length) console.info("[laporan] penanda gambar dipulihkan saat ekspor:", insertedTitles);
   if (missingImages || pendingFigures) console.warn("[laporan] gambar belum disertakan:", { missingImageTitles, pendingFigureTitles });
 
+  // Profil mengisi data sampul yang kosong di brief (sesi lama dibuat sebelum profil ada) dan logo kampus.
+  const { profile } = scoped ? { profile: null } : await loadProfileContext(input.ownerId);
+  const brief = applyProfileDefaults(input.brief, profile);
+  const coverLogo = scoped || !profile ? null : await coverLogoFromProfile(input.ownerId, profile);
   const subtitle = input.brief.documentType ? `${input.brief.documentType}${input.brief.course ? ` ${input.brief.course}` : ""}` : undefined;
   // Preset dari jenis dokumen, lalu ditimpa ketentuan format kampus yang ditulis user.
   const preset = DOCX_PRESETS[input.preset ?? (scoped ? "ringkas" : presetForDocumentType(input.brief.documentType))].profile;
@@ -158,13 +164,14 @@ export async function exportSessionDocx(input: SessionDocxInput): Promise<Sessio
       cover: scoped ? null : {
         title: input.title,
         subtitle,
-        author: input.brief.studentName || user?.name || undefined,
-        studentId: input.brief.studentId,
-        lecturer: input.brief.lecturer,
-        program: input.brief.program,
-        faculty: input.brief.faculty,
-        institution: input.brief.institution || undefined,
+        author: brief.studentName || user?.name || undefined,
+        studentId: brief.studentId,
+        lecturer: brief.lecturer,
+        program: brief.program,
+        faculty: brief.faculty,
+        institution: brief.institution || undefined,
         year: String(new Date().getFullYear()),
+        logo: coverLogo,
       },
     },
     images,
@@ -176,4 +183,17 @@ export async function exportSessionDocx(input: SessionDocxInput): Promise<Sessio
   const name = docxFileName(input.title);
   const saved = await saveUpload({ ownerId: input.ownerId, buffer, originalName: name, mime: DOCX_MIME });
   return { url: `/api/files/${saved.id}`, name, size: buffer.length, pendingFigures, missingImages, missingImageTitles, pendingFigureTitles };
+}
+
+/** Logo profil sebagai PNG untuk sampul (maks 600 px sisi terpanjang), atau null bila tidak ada/gagal. */
+async function coverLogoFromProfile(ownerId: string, profile: Parameters<typeof loadProfileLogo>[1]) {
+  try {
+    const logo = await loadProfileLogo(ownerId, profile);
+    if (!logo) return null;
+    const { data, info } = await sharp(logo.bytes).resize(600, 600, { fit: "inside", withoutEnlargement: true }).png().toBuffer({ resolveWithObject: true });
+    return { data: new Uint8Array(data), width: info.width, height: info.height };
+  } catch (error) {
+    console.warn("[laporan] logo profil gagal dipasang di sampul:", error);
+    return null;
+  }
 }

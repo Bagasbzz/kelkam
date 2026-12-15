@@ -67,6 +67,7 @@ const PROTECTED_API_PREFIXES = [
   "/api/studio/",
   "/api/files/",
   "/api/tugas/",
+  "/api/profile",
 ];
 
 /**
@@ -115,6 +116,7 @@ const PROTECTED_PAGE_PREFIXES = [
   "/dashboard",
   "/presentasi",
   "/research/new",
+  "/profil",
 ];
 
 /**

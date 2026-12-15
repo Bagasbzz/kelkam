@@ -78,6 +78,7 @@ model User {
   // Reverse relations (lihat @relation di model lain).
   sessions          Session[]
   authAccounts      AuthAccount[]
+  profile           UserProfile?
   projects          Project[]
   referenceLibrary  ReferenceLibrary[]
   referenceEvidence ReferenceEvidence[]
@@ -101,6 +102,37 @@ model User {
   nilaiGiven     TugasSubmission[]  @relation("SubmissionNilaiBy")
 
   @@map("users")
+}
+
+/**
+ * Profil mahasiswa (1:1 dengan User). Dipakai sebagai konteks AI (tidak perlu
+ * menanyakan nama/NIM/kampus lagi) dan untuk mengisi sampul laporan/presentasi.
+ * `campusSlug` merujuk katalog statis `src/lib/campus/catalog.ts` (logo di
+ * `public/kampus/`); kampus di luar katalog memakai `campusName` + logo unggahan.
+ */
+model UserProfile {
+  id               String   @id @default(cuid())
+  userId           String   @unique @map("user_id")
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fullName         String?  @map("full_name")
+  studentId        String?  @map("student_id")
+  campusSlug       String?  @map("campus_slug")
+  campusName       String?  @map("campus_name")
+  customLogoFileId String?  @map("custom_logo_file_id")
+  faculty          String?
+  program          String?
+  degree           String?
+  semester         Int?
+  entryYear        Int?     @map("entry_year")
+  advisor          String?
+  researchInterest String?  @map("research_interest")
+  citationStyle    String?  @map("citation_style")
+  writingStyle     String?  @map("writing_style")
+  aiNotes          String?  @map("ai_notes")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@map("user_profiles")
 }
 
 /**

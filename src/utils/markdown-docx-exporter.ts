@@ -76,6 +76,8 @@ export interface DocxCover {
   faculty?: string;
   institution?: string;
   year?: string;
+  /** Logo kampus (PNG) dari profil; tanpa ini sampul memakai teks "[Logo kampus]". */
+  logo?: { data: Uint8Array; width: number; height: number } | null;
 }
 
 export interface DocxFormatProfile {
@@ -503,11 +505,16 @@ export function buildDocxDocument(markdown: string, options: ExportOptions = {})
     const title = cover.title || (docTitleIndex >= 0 ? cleanHeading((blocks[docTitleIndex] as { text: string }).text) : "LAPORAN");
     coverChildren.push(centered(title.toUpperCase(), sizeHalfPt + 4, true, 600));
     if (cover.subtitle) coverChildren.push(centered(cover.subtitle.toUpperCase(), sizeHalfPt + 2, true, 360));
-    // Ruang logo kampus (diisi manual oleh mahasiswa).
+    // Logo kampus dari profil; tanpa logo, ruang kosong bertanda untuk diisi manual.
+    const logo = cover.logo && cover.logo.width > 0 && cover.logo.height > 0 ? cover.logo : null;
+    // Tinggi logo sekitar 4 cm (151 px pada 96 dpi), lebar maksimum 8 cm.
+    const logoHeight = logo ? Math.round(Math.min(151, 302 / (logo.width / logo.height))) : 0;
     coverChildren.push(new Paragraph({
       alignment: AlignmentType.CENTER,
-      spacing: { before: 1200, after: 1200 },
-      children: [new TextRun({ text: "[Logo kampus]", italics: true, color: "999999", font: profile.font, size: sizeHalfPt - 2 })],
+      spacing: { before: logo ? 900 : 1200, after: logo ? 900 : 1200 },
+      children: logo
+        ? [new ImageRun({ type: "png", data: logo.data, transformation: { width: Math.round(logoHeight * (logo.width / logo.height)), height: logoHeight } })]
+        : [new TextRun({ text: "[Logo kampus]", italics: true, color: "999999", font: profile.font, size: sizeHalfPt - 2 })],
     }));
     if (cover.author || cover.studentId) {
       coverChildren.push(centered("Disusun oleh:", sizeHalfPt));

@@ -23,6 +23,7 @@ import { resolveLaneWidth } from "@/lib/uml/theme";
 import type { DiagramEdge, DiagramNode } from "@/lib/types/diagram";
 import { exportSessionDocx } from "./export-docx";
 import { MATERIAL_TOOL_DEFS, MATERIAL_TOOL_IMPL, materialImageAsPng, readFullCodeMaterial, type MaterialToolContext } from "./material-tools";
+import { applyProfileDefaults, loadProfileContext } from "@/lib/server/profile";
 import { saveUpload } from "@/lib/storage/upload";
 import { runWithAiOwner } from "@/lib/server/ai-budget";
 import { classifyReportIntent, normalizeReportIntent, reportIntentPrompt, type ReportIntent } from "@/lib/report/report-intent";
@@ -377,7 +378,7 @@ async function recentUserMessages(sessionId: string) {
 // Prompt
 // ---------------------------------------------------------------------------
 
-export interface LaporanPromptState { stage: string; brief: ReportBrief; plan: ReportPlan | null; sources: VerifiedSource[]; materials: SessionMaterial[]; jobId: string | null; hasDraft: boolean; summary: string | null }
+export interface LaporanPromptState { stage: string; brief: ReportBrief; plan: ReportPlan | null; sources: VerifiedSource[]; materials: SessionMaterial[]; jobId: string | null; hasDraft: boolean; summary: string | null; profile?: string }
 
 /**
  * Aturan tetap Asisten Laporan. Hanya bergantung pada kontrak keluaran (intent), yang jarang berubah
@@ -430,6 +431,7 @@ sources=${state.sources.length} terverifikasi, ${selectedSources(state.sources).
 job=${state.jobId || "-"}; draft=${state.hasDraft ? "ada" : "belum"}.` },
     { key: "bahan", text: `materials=${state.materials.length ? state.materials.map((m) => `${m.id} ${m.kind}:${promptInline(m.fileName || m.title, 120)} (${m.content.length} char${m.fileId ? ", file asli bisa dibuka" : ", hanya ringkasan"})`).join(", ") : "belum ada"}` },
   ];
+  if (state.profile) blocks.push({ key: "profil", text: wrapUntrusted("user_profile", state.profile, { nonce: stableNonce(runId, "user_profile") }) });
   if (state.summary) blocks.push({ key: "ringkasan", text: `RINGKASAN PERCAKAPAN LAMA: ${state.summary.slice(0, 1500)}` });
   blocks.push({ key: "brief", text: wrapUntrusted("report_brief", JSON.stringify({ ...state.brief, intent: normalizeReportIntent(state.brief.intent) }), { nonce: stableNonce(runId, "report_brief") }) });
   return blocks;
@@ -1370,6 +1372,8 @@ export async function startReportAssistantRun(input: AssistantTurnInput): Promis
 
   // Capture explicit settings before any model/tool decision, including follow-up on a live run.
   state.brief = { ...state.brief, intent: classifyReportIntent(input.message, state.brief.intent) };
+  // Data sampul dari halaman Profil: isi kolom brief yang masih kosong supaya AI tidak menanyakannya lagi.
+  state.brief = applyProfileDefaults(state.brief, (await loadProfileContext(input.ownerId)).profile);
   await prisma.reportSession.update({ where: { id: state.id }, data: { brief: state.brief as object } });
   if (state.jobId && state.stage === "executing") {
     const currentJob = await prisma.reportJob.findFirst({ where: { id: state.jobId, ownerId: input.ownerId }, select: { payload: true } });
@@ -1445,7 +1449,8 @@ MODE KERJA PANJANG: Anda berjalan sebagai proses tahan lama, boleh memanggil too
   },
   async stateBlocks(run) {
     const state = await loadSessionForRun(run.sessionId, run.ownerId);
-    return laporanStateBlocks({ stage: state.stage, brief: state.brief, plan: state.plan, sources: state.sources, materials: state.materials, jobId: state.jobId, hasDraft: Boolean(state.draft), summary: state.summary }, run.id);
+    const { prompt: profile } = await loadProfileContext(run.ownerId);
+    return laporanStateBlocks({ stage: state.stage, brief: state.brief, plan: state.plan, sources: state.sources, materials: state.materials, jobId: state.jobId, hasDraft: Boolean(state.draft), summary: state.summary, profile }, run.id);
   },
   async runTool(name, args, ctx: AgentToolContext) {
     const state = await loadSessionForRun(ctx.run.sessionId, ctx.run.ownerId);

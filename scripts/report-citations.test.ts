@@ -145,6 +145,12 @@ test("citations-only generation and audit return before any configured paid depe
 
 function loadOffline<T>(relative: string, dependencies: Record<string, unknown>): T {
   const output: Record<string, unknown> = {};
+  // Profil pengguna kosong secara bawaan (perilaku profil diuji di user-profile.test.ts).
+  const offlineProfile = {
+    loadProfileContext: async () => ({ profile: null, prompt: "" }),
+    applyProfileDefaults: <B,>(brief: B) => brief,
+  };
+  dependencies = { "@/lib/server/profile": offlineProfile, ...dependencies };
   const code = ts.transpileModule(readFileSync(new URL(relative, import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   vm.runInNewContext(code, {
     exports: output, process: { env: {} }, crypto: webcrypto,

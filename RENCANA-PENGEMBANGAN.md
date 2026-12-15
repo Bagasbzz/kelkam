@@ -2336,3 +2336,42 @@ Unggahan file besar di hosting asli belum dicoba dengan akun sungguhan.
   rencana menyimpan subbab tanpa nomor. Sesi uji dihapus, akun logout.
 
 
+## 42. Template email OTP, profil pengguna, dan katalog logo kampus (permintaan pemilik 2026-12-13, DIKERJAKAN)
+
+**Permintaan:** email OTP yang lebih rapi; halaman profil (nama, kampus, prodi, dll.) supaya AI tidak bertanya
+ulang dan sampul terisi otomatis; database logo kampus sekitar 30 kampus, wajib Universitas Muhammadiyah Palembang.
+
+**Keputusan**
+- Template email OTP: HTML berbasis tabel dengan logo, kartu kode, catatan keamanan (`email-templates.ts`),
+  sudah di-deploy `420415e`.
+- Logo kampus disimpan sebagai **file statis** `public/kampus/<slug>.png` (512×512, latar transparan, palet PNG,
+  total ±1,8 MB) dengan katalog `src/lib/campus/catalog.ts`, bukan baris DB: data sama untuk semua pengguna.
+  Profil hanya menyimpan `slug`.
+- Isi katalog 31 kampus: UM Palembang (pertama), Unsri, Polsri, lalu 28 kampus nasional (UI, UGM, ITB, IPB, ITS,
+  Unair, Undip, Unpad, UB, UNS, UMS, UMM, UMY, Uhamka, UMJ, UII, UIN Jakarta, Telkom, Binus, UNY, UPI, UNJ, UM,
+  Unej, Unhas, USU, Unand, Unila). Sumber: Wikimedia Commons/Wikipedia; UM Palembang dari situs resminya.
+  UII/UMS/UMM dipotong ke bagian lambang. UIN Raden Fatah, Bina Darma, dan PGRI Palembang **dilewati** karena
+  tidak ada di Commons dan situs resminya menolak akses otomatis; penggunanya bisa unggah logo sendiri.
+- Logo adalah merek milik kampus masing-masing; dipakai hanya pada dokumen pengguna dari kampus itu.
+- Tabel baru `user_profiles` (1:1 `users`) lewat `database-hotfix-2026-12-14-user-profile.sql`; **pemilik
+  menjalankannya di phpPgAdmin sebelum deploy**. Kalau tabel belum ada, fitur AI tetap jalan (profil dianggap
+  kosong), hanya halaman Profil yang gagal memuat/menyimpan.
+- Profil dipakai di asisten Laporan (prompt + isi brief yang kosong) dan Presentasi (prompt + logo sampul bila
+  bahan tidak punya logo). Asisten Tugas **tidak** diberi profil karena dipakai pengelola mata kuliah (dosen),
+  bukan mahasiswa.
+- Paket Pro belum dikerjakan; profil menjadi tempat batasan per paket nanti (keputusan terpisah).
+
+**Pekerjaan**
+- `UserProfile` di `prisma/schema.prisma`; `src/lib/server/profile.ts` (validasi zod, simpan, blok prompt
+  "PROFIL PENGGUNA" dengan aturan jangan bertanya ulang, `applyProfileDefaults` yang tidak menimpa isian sesi,
+  logo untuk DOCX/presentasi); `GET/PUT /api/profile` (login, CSRF, rate limit, batas 8 KB); halaman `/profil`
+  (pilih kampus dengan pencarian dan logo, atau kampus lain + unggah logo); link "Profil" di menu akun;
+  `/profil` dan `/api/profile` dilindungi di `src/proxy.ts`.
+- Sampul DOCX: `[Logo kampus]` diganti gambar logo profil (tinggi ±4 cm) bila ada.
+- Tes baru `scripts/user-profile.test.ts` (katalog dan file logo, validasi, isi brief, blok prompt, logo di DOCX);
+  tiruan modul profil ditambahkan di `report-figures.test.ts` dan `report-citations.test.ts`.
+- Verifikasi lokal: `tsc` bersih, `npm test` 461/461, `security:check` lolos, `npm audit --omit=dev
+  --audit-level=high` lolos. Cek visual `/profil` belum bisa di lokal (database lokal mati), dilakukan di situs
+  setelah deploy.
+- Belum: pemilik menjalankan SQL hotfix, commit dan deploy, lalu uji di situs (isi profil UM Palembang, laporan
+  pendek tanpa ditanya nama/NIM/kampus, logo di DOCX dan sampul presentasi), dan hapus data uji.
