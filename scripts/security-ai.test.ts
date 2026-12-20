@@ -46,6 +46,7 @@ test("writer model is AI_MODEL (Claude by default) and known-slow GPT-5/6 IDs fa
     vm.runInNewContext(compiled, {
       exports,
       process: { env },
+      console: { warn: () => undefined },
       require: (id: string) => {
         if (id === "openai" || id === "@/lib/ai/guard" || id === "@/lib/server/safe-fetch") return {};
         if (id === "@/lib/server/ai-budget") return { budgetLimit };
@@ -60,10 +61,13 @@ test("writer model is AI_MODEL (Claude by default) and known-slow GPT-5/6 IDs fa
   assert.equal(defaults.AI_MODEL, "claude-sonnet-5");
   assert.equal(defaults.AI_MODEL_FAST, "deepseek-v4-flash-fast");
   assert.equal(defaults.AI_MODEL_REVIEW, "claude-sonnet-5");
+  // Nama gpt-5/6 dari env tetap dipakai (dulu diam-diam diganti Claude, sehingga pemilik tidak bisa pindah model).
   const slow = load({ AI_MODEL: "gpt-5.2", AI_MODEL_FAST: " gpt-6-sol ", AI_MODEL_REVIEW: "gpt-5" });
-  assert.equal(slow.AI_MODEL, "claude-sonnet-5");
-  assert.equal(slow.AI_MODEL_FAST, "deepseek-v4-flash-fast");
-  assert.equal(slow.AI_MODEL_REVIEW, "claude-sonnet-5");
+  assert.equal(slow.AI_MODEL, "gpt-5.2");
+  assert.equal(slow.AI_MODEL_FAST, "gpt-6-sol");
+  assert.equal(slow.AI_MODEL_REVIEW, "gpt-5");
+  const writerOnly = load({ AI_MODEL: "gpt-6.3" });
+  assert.equal(writerOnly.AI_MODEL_REVIEW, "gpt-6.3");
   const custom = load({ AI_MODEL: "writer-x", AI_MODEL_FAST: "fast-x", AI_MODEL_REVIEW: "vision-model" });
   assert.equal(custom.AI_MODEL_DEFAULT, "writer-x");
   assert.equal(custom.AI_MODEL_FAST, "fast-x");

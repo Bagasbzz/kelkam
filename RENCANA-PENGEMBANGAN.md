@@ -2401,3 +2401,24 @@ ulang dan sampul terisi otomatis; database logo kampus sekitar 30 kampus, wajib 
   kertas berseberangan dengan kupu-kupu untuk kliping, ujung garis atas sebelum kapsul institusi untuk penelitian.
   Dicek visual lewat render sampul/penutup ke PNG; tes baru di `presentation-kits.test.ts`.
 - Verifikasi lokal: `tsc` bersih, `npm test` 463/463.
+- Deploy `63194af` hijau. Uji ulang di situs dengan sesi yang sama: DOCX kini bersampul (logo UM Palembang
+  512×512, nama, NIM, dosen, prodi, fakultas, kampus, tahun) dan bab terpisah per section; PPTX memuat logo di
+  slide sampul dan penutup.
+- Pembersihan: sesi laporan dan presentasi uji dihapus, profil akun pemilik dikosongkan lagi (kondisi awal),
+  logout, folder uji lokal (cookie dan file login) dihapus. File hasil ekspor DOCX/PPTX dan salinan logo di
+  penyimpanan akun tidak punya endpoint hapus, jadi masih ada sebagai file tak terpakai.
+- Catatan kecil: judul sampul DOCX memakai judul sesi bila ada (`state.title || brief.title`). Sesi dari UI dibuat
+  tanpa judul sehingga sampul memakai judul laporan; hanya sesi yang diganti namanya oleh pengguna (seperti sesi
+  uji "UJI PROFIL - hapus") yang sampulnya memakai nama sesi. Belum diubah.
+
+## 43. Semua fitur AI gagal setelah model diganti ke GPT (laporan pemilik 2026-12-20, DIPERBAIKI)
+
+- Gejala: Claude Sonnet di MindAku sedang error. Pemilik mengganti `AI_MODEL` dan `AI_MODEL_REVIEW` ke model GPT
+  (Astra 6.3), tetapi semua fitur AI (Laporan, Presentasi, Studio, Tugas) tetap membalas "Layanan AI belum dapat
+  menyelesaikan permintaan".
+- Penyebab: `pickModel` di `src/lib/ai/client.ts` diam-diam memetakan nama `gpt-5*`/`gpt-6*` ke bawaan
+  `claude-sonnet-5` (pengaman lama dari pengukuran 2026-10-08, saat gpt-5/6 0 token dalam 60 dtk). Akibatnya
+  pilihan model di env tidak pernah dipakai dan semua panggilan tetap ke Claude yang error.
+- Perbaikan: nama model dari env selalu dipakai; model gpt-5/6 hanya diberi peringatan sekali di log server.
+  Tes `security-ai.test.ts` disesuaikan. Verifikasi lokal: `tsc` bersih, `npm test` 463/463.
+- Keputusan pemilik: model diatur lewat env cPanel. Pantau kecepatan model GPT lewat `/api/admin/ai-check`.

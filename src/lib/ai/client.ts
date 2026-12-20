@@ -10,14 +10,22 @@ import { assertAiCostAllowed } from "@/lib/server/ai-cost";
  * menghasilkan laporan panjang): penulis utama = AI_MODEL (bawaan claude-sonnet-5), model cepat untuk
  * JSON/klasifikasi, model review untuk audit. Audit sempat membuat penulis utama = model cepat dan
  * menghapus pengaman model lambat, sehingga bab kosong/timeout.
- * Diukur 2026-10-08: gpt-5.x/6.x 0 token dalam 60 dtk (reasoning tersembunyi) → dipetakan ke bawaan.
+ * Diukur 2026-10-08: gpt-5.x/6.x 0 token dalam 60 dtk (reasoning tersembunyi). Dulu nama itu diam-diam
+ * dipetakan ke bawaan (Claude), tetapi akibatnya pemilik tidak bisa pindah model saat Claude bermasalah
+ * (2026-12-20: env diganti ke GPT, semua fitur AI tetap memanggil Claude yang error). Sekarang nama model
+ * dari env SELALU dipakai; model lambat hanya diberi peringatan di log.
  */
 const SLOW_MODEL = /^gpt-(5|6)/i;
 function pickModel(envValue: string | undefined, fallback: string) {
   const value = (envValue || "").trim();
-  if (!value || SLOW_MODEL.test(value)) return fallback;
+  if (!value) return fallback;
+  if (SLOW_MODEL.test(value) && !warnedSlowModels.has(value)) {
+    warnedSlowModels.add(value);
+    console.warn(`[ai] model ${value} dipakai sesuai env; model gpt-5/6 pernah lambat (reasoning tersembunyi), pantau /api/admin/ai-check.`);
+  }
   return value;
 }
+const warnedSlowModels = new Set<string>();
 
 export const AI_MODEL_DEFAULT = pickModel(process.env.AI_MODEL, "claude-sonnet-5");
 export const AI_MODEL_FAST = pickModel(process.env.AI_MODEL_FAST || process.env.AI_MODEL_MINI, "deepseek-v4-flash-fast");
