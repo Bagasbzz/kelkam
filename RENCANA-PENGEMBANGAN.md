@@ -86,6 +86,7 @@ Terakhir diperbarui: 2026-12-02
 | K30 | Batas output bab | Bab Laporan mode lengkap 8.000 → 16.000 token, turun otomatis ke 8.000 bila provider menolak (bagian 30). | Disetujui 2026-11-29 |
 | K31 | Batas output Presentasi & Diagram | Auditor Presentasi 2.000 → 4.000 token + JSON terpotong diselamatkan; spec UML 2.800 → 6.000; spec diagram konsep 1.800 → 4.000. Tujuannya mengurangi panggilan perbaikan/cadangan, bukan mengurangi mutu (bagian 31). | Disetujui 2026-11-30 |
 | K32 | Aturan cetak diagram | **Dikunci** sesuai contoh `contoh-diagram-baru.docx` (bagian 36.3): teks kotak ≥ 10 pt, teks garis ≥ 9 pt, audit kerapian wajib 0 masalah, diagram besar memakai **keduanya** (AI merencanakan per modul/skenario, sequence maks. 4–5 peserta + pemecahan otomatis sebagai cadangan). Urutan kerja U1 → U3 → U2. | Disetujui 2026-12-02 ("oke bisa eksekusi") |
+| K33 | Status laporan yang belum lengkap | Menggantikan bagian K17 "dikirim dengan catatan": file tetap bisa diunduh, tetapi bila masih ada [ISI DATA], klaim tanpa sumber, atau sitasi tanpa pasangan, statusnya **"Draf belum lengkap"** dan asisten menanyakan datanya. Data tidak pernah dikarang. | Pemilik menyerahkan pilihan ke rekomendasi (2026-12-31) |
 
 ## 4. Rancangan ringkas per fitur
 
@@ -2422,3 +2423,27 @@ ulang dan sampul terisi otomatis; database logo kampus sekitar 30 kampus, wajib 
 - Perbaikan: nama model dari env selalu dipakai; model gpt-5/6 hanya diberi peringatan sekali di log server.
   Tes `security-ai.test.ts` disesuaikan. Verifikasi lokal: `tsc` bersih, `npm test` 463/463.
 - Keputusan pemilik: model diatur lewat env cPanel. Pantau kecepatan model GPT lewat `/api/admin/ai-check`.
+
+## 44. Perbaikan bug keluhkampus.id, Fase 0 dan Fase 1 (brief pemilik 2026-12-31, FASE 1 DIKERJAKAN, commit lokal, BELUM di-push)
+
+- **Fase 0 (keamanan akses)**: di produksi tanpa login semua API data menjawab 401. Uji lokal dua akun: file, laporan,
+  presentasi, dan diagram milik akun lain menjawab 404 untuk baca, ubah, hapus, dan ekspor. API admin 403 untuk
+  pengguna biasa. Halaman kosong `/tugas/admin694` bisa dibuka publik, tetapi datanya terlindungi (saran: redirect di server, belum disetujui).
+- **Bug 1, permintaan AI terlalu besar** (`f6d69bc`): batas konteks dulu dihitung dari karakter, sedangkan gerbang AI menolak
+  di 300.000 byte. Kini dihitung dalam byte, hasil alat lama diringkas bertingkat, ditolak = diringkas lalu diulang, dan run gagal
+  bisa dilanjutkan dari langkah tersimpan dengan "lanjut". Tes DOCX 30 foto.
+- **Bug 5, satu gambar hilang menggagalkan deck** (`c815eb6`): id gambar diperiksa saat slide ditulis dan sebelum deck diserahkan;
+  gambar yang salah dilepas hanya dari slide itu.
+- **Bug 3, nomor sub-bab DOCX**: sub-bab yang ditulis AI sebagai `##` atau bab sebagai `#` memecah penomoran. Tingkat
+  heading kini ditetapkan kode (`src/lib/report/headings.ts`), draft lama diperbaiki saat diekspor.
+- **Bug 2, sitasi dan data kosong**: `repairCitations`, `checkDraft`, `syncBibliography` di `generate-report.ts` (tanpa AI, tanpa
+  migrasi). Diperiksa saat dirakit, setelah revisi, dan saat ekspor. Lihat K33.
+- **Bug 4, editor PPT**: kartu, judul kartu, isi, bingkai, gambar, dan keterangan bergerak sebagai satu kelompok
+  (`applyAdjustments` di `layout.ts`). Komposisi baru `portrait` dan `wide`, dipilih server dari rasio gambar untuk slide buatan AI.
+  Koordinat dari AI dibuang; posisi pengguna bertahan bila komposisi dan gambarnya sama. Bentuk data lama tetap valid.
+- **Batasan yang diketahui**: posisi manual di presentasi lama kini ikut menggeser kartunya, jadi tampilannya bisa sedikit berbeda.
+  Tiga kartu di samping gambar potret memakai poin tanpa kartu pada template Denim dan Korporat bila judulnya dua baris.
+  Gambar yang dipasang manual tidak mengubah komposisi otomatis.
+- Verifikasi lokal: `npm test` 487/487, `tsc` bersih, `security:check` lulus, render 8 template dicek di browser.
+  Belum diuji dengan AI sungguhan dan belum di produksi.
+- **Fase 2 dan 3 belum dikerjakan** (bug 6 sampai 17 dan pemeriksaan visual otomatis sebelum hasil AI ditampilkan).
