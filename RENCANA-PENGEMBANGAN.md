@@ -7,7 +7,7 @@
 > Aturan dari pemilik: tahap rancangan **bukan izin implementasi**. Jangan ubah kode, database,
 > atau konfigurasi untuk fitur di bawah sampai pemilik meminta secara eksplisit.
 
-Terakhir diperbarui: 2026-12-02
+Terakhir diperbarui: 2026-12-31
 
 ---
 
@@ -87,6 +87,7 @@ Terakhir diperbarui: 2026-12-02
 | K31 | Batas output Presentasi & Diagram | Auditor Presentasi 2.000 → 4.000 token + JSON terpotong diselamatkan; spec UML 2.800 → 6.000; spec diagram konsep 1.800 → 4.000. Tujuannya mengurangi panggilan perbaikan/cadangan, bukan mengurangi mutu (bagian 31). | Disetujui 2026-11-30 |
 | K32 | Aturan cetak diagram | **Dikunci** sesuai contoh `contoh-diagram-baru.docx` (bagian 36.3): teks kotak ≥ 10 pt, teks garis ≥ 9 pt, audit kerapian wajib 0 masalah, diagram besar memakai **keduanya** (AI merencanakan per modul/skenario, sequence maks. 4–5 peserta + pemecahan otomatis sebagai cadangan). Urutan kerja U1 → U3 → U2. | Disetujui 2026-12-02 ("oke bisa eksekusi") |
 | K33 | Status laporan yang belum lengkap | Menggantikan bagian K17 "dikirim dengan catatan": file tetap bisa diunduh, tetapi bila masih ada [ISI DATA], klaim tanpa sumber, atau sitasi tanpa pasangan, statusnya **"Draf belum lengkap"** dan asisten menanyakan datanya. Data tidak pernah dikarang. | Pemilik menyerahkan pilihan ke rekomendasi (2026-12-31) |
+| K34 | Gambar AI di Presentasi | Menggantikan pembuatan otomatis setelah "Gunakan hasil ini". Pilihan disimpan **per presentasi**: Tanya dulu (bawaan), Buat otomatis, atau Tanpa gambar AI. Kuota tidak dipotong tanpa persetujuan. Pesan seperti "tanpa gambar AI" langsung mematikannya; AI tidak bisa menyalakannya kembali. | Diminta di brief pemilik (bug 9, 2026-12-31) |
 
 ## 4. Rancangan ringkas per fitur
 
@@ -2424,7 +2425,7 @@ ulang dan sampul terisi otomatis; database logo kampus sekitar 30 kampus, wajib 
   Tes `security-ai.test.ts` disesuaikan. Verifikasi lokal: `tsc` bersih, `npm test` 463/463.
 - Keputusan pemilik: model diatur lewat env cPanel. Pantau kecepatan model GPT lewat `/api/admin/ai-check`.
 
-## 44. Perbaikan bug keluhkampus.id, Fase 0 dan Fase 1 (brief pemilik 2026-12-31, FASE 1 DIKERJAKAN, commit lokal, BELUM di-push)
+## 44. Perbaikan bug keluhkampus.id, Fase 0 dan Fase 1 (brief pemilik 2026-12-31, FASE 1 DIKERJAKAN dan sudah di produksi, commit `d7c028c`)
 
 - **Fase 0 (keamanan akses)**: di produksi tanpa login semua API data menjawab 401. Uji lokal dua akun: file, laporan,
   presentasi, dan diagram milik akun lain menjawab 404 untuk baca, ubah, hapus, dan ekspor. API admin 403 untuk
@@ -2446,4 +2447,22 @@ ulang dan sampul terisi otomatis; database logo kampus sekitar 30 kampus, wajib 
   Gambar yang dipasang manual tidak mengubah komposisi otomatis.
 - Verifikasi lokal: `npm test` 487/487, `tsc` bersih, `security:check` lulus, render 8 template dicek di browser.
   Belum diuji dengan AI sungguhan dan belum di produksi.
-- **Fase 2 dan 3 belum dikerjakan** (bug 6 sampai 17 dan pemeriksaan visual otomatis sebelum hasil AI ditampilkan).
+- Fase 2 (bug 6 sampai 11) ada di bagian 45.
+
+## 45. Perbaikan bug keluhkampus.id, Fase 2 (brief pemilik 2026-12-31, DIKERJAKAN, commit lokal, BELUM di-push)
+
+- **Bug 6, kartu keluar slide** (`3aae188`): tinggi kartu dihitung dari ruang yang tersisa; isi yang tetap tidak muat pada 14 pt
+  dipecah menjadi beberapa slide (`split-slides.ts`). Revisi AI tidak memecah slide.
+- **Bug 7, hapus teks dan kartu** (`0895927`): tombol Hapus, tombol Delete/Backspace, dan Urungkan (Ctrl+Z). Kartu kosong dibuang saat disimpan.
+- **Bug 8, logo di sampul** (`cb1ff07`): logo dikenali dari judul gambar dan dipindahkan ke tempat logo. Revisi AI bisa menghapus gambar.
+- **Bug 9, gambar AI tanpa persetujuan** (`b376063`): lihat K34. Pemberitahuan "dipasang" hanya muncul bila gambar benar ada di slide yang
+  tersimpan, dan gambar yang dihapus pengguna tidak dipasang lagi.
+- **Bug 10, gambar dokumen** (`35168fc`): batas 12 gambar per dokumen menjadi 100 (PDF 60 halaman). AI membaca daftar 40 gambar per halaman
+  lewat alat `listFigures`; pengguna memuat 12 gambar bertahap. Dokumen lama perlu diunggah ulang agar gambar sisanya terbaca.
+- **Bug 11, DOCX sebelum ilustrasi selesai** (`10814c0`): chat menampilkan jumlah ilustrasi yang selesai, lalu DOCX lengkap dikirim otomatis
+  (`figure-followup.ts`), paling lama 20 menit. Tombol DOCX menunggu paling lama 10 menit dan bisa dilewati.
+- Verifikasi lokal: `npm test` 514/514, `tsc` bersih, `security:check` dan build lulus. Dicek di browser dengan akun uji lokal: tiga kartu di
+  samping gambar, hapus/urungkan, simpan dengan kartu kosong, "Tanpa gambar AI" tersimpan, 45 gambar DOCX tampil, dan DOCX terkirim otomatis.
+  Belum diuji dengan AI sungguhan dan belum di produksi. Editor belum dicek di layar HP.
+- Tanpa migrasi database. Data lama tetap terbaca karena semua kolom baru opsional.
+- **Fase 3 dan pemeriksaan visual otomatis belum dikerjakan** (bug 12 sampai 17).
