@@ -196,6 +196,7 @@ test("tool and direct UI execution persist deterministic draft, export and retai
     "@/lib/references/find-sources": { JOURNAL_REQUIREMENT_LABEL: {} }, "@/lib/references/fetch-fulltext": {},
     "@/lib/report/report-jobs": { getReportJob: async () => null, startReportJob: async (data: Record<string, unknown>) => { payload = data; return { id: "done-citations-job", status: "done", totalSteps: 0, result: report.assembleReport(data, []) }; } },
     "@/lib/report/generate-report": report, "@/lib/uml/render-svg": {}, "@/lib/uml/theme": {},
+    "./figure-followup": { docxLink: (file: { name: string; url: string }) => `[Unduh ${file.name}](${file.url})`, pendingFigureIds: async () => [], sendCompletedDocx: async () => false },
     "./export-docx": { exportSessionDocx: async ({ draft }: { draft: string }) => { exportsCalled += 1; assert.match(draft, /Smith Study/); return { name: "citations.docx", url: "/files/citations", size: 100, pendingFigures: 0, missingImages: 0, missingImageTitles: [], pendingFigureTitles: [] }; } },
     "./material-tools": { MATERIAL_TOOL_DEFS: [], MATERIAL_TOOL_IMPL: {} }, "@/lib/storage/upload": {}, "@/lib/server/ai-budget": {},
     "@/lib/report/report-intent": intent, "@/lib/server/agent-runs/engine": {},
@@ -221,6 +222,7 @@ test("message intake persists explicit follow-up intent before resuming a runnin
   let brief = { title: "Review", intent: intent.classifyReportIntent("Hanya tinjauan pustaka, maksimal 250 kata, tanpa daftar pustaka, tanpa diagram, gaya Harvard") };
   const history: string[] = [];
   const assistant = loadOffline<typeof Assistant>("../src/lib/server/laporan/assistant.ts", {
+    "./figure-followup": { docxLink: (file: { name: string; url: string }) => `[Unduh ${file.name}](${file.url})`, pendingFigureIds: async () => [], sendCompletedDocx: async () => false },
     "@/lib/db/prisma": { prisma: {
       reportSession: { findFirst: async () => ({ id: "session", ownerId: "owner", stage: "intake", brief, sources: [], materials: [], plan: null, jobId: null, draft: null }), update: async ({ data }: { data: { brief: typeof brief } }) => { brief = data.brief; } },
       reportMessage: { create: async ({ data }: { data: { content: string } }) => { history.push(data.content); } },

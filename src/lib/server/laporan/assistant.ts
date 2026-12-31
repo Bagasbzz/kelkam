@@ -23,6 +23,7 @@ import { diagramToSvg, summarizeDiagram } from "@/lib/uml/render-svg";
 import { resolveLaneWidth } from "@/lib/uml/theme";
 import type { DiagramEdge, DiagramNode } from "@/lib/types/diagram";
 import { exportSessionDocx } from "./export-docx";
+import { docxLink, pendingFigureIds, sendCompletedDocx } from "./figure-followup";
 import { MATERIAL_TOOL_DEFS, MATERIAL_TOOL_IMPL, materialImageAsPng, readFullCodeMaterial, type MaterialToolContext } from "./material-tools";
 import { applyProfileDefaults, loadProfileContext } from "@/lib/server/profile";
 import { saveUpload } from "@/lib/storage/upload";
@@ -971,6 +972,21 @@ async function runTool(state: SessionState, name: string, args: Record<string, u
         figures: state.plan?.figures || [],
       });
       events.push(`File ${exported.name} siap diunduh`);
+      let resend = "";
+      if (exported.pendingFigures) {
+        const ids = await pendingFigureIds(state.ownerId, state.id);
+        if (ids.length) {
+          await prisma.reportMessage.create({
+            data: {
+              sessionId: state.id, role: "assistant",
+              content: `Ilustrasi masih dibuat: ${exported.pendingFigureTitles.join(", ")}. DOCX yang sudah memuat ilustrasi dikirim otomatis di chat ini setelah selesai.`,
+              toolCalls: { tools: [], awaitFigures: ids },
+            },
+          });
+          resend = " Sistem mengirim DOCX lengkap otomatis di chat setelah ilustrasi selesai; sampaikan file ini versi sementara dan jangan ekspor ulang untuk menunggunya.";
+          void announceFigures(state);
+        }
+      }
       return {
         ok: true,
         downloadMarkdown: `[Unduh ${exported.name}](${exported.url}) (${Math.max(1, Math.round(exported.size / 1024))} KB)`,
@@ -979,7 +995,7 @@ async function runTool(state: SessionState, name: string, args: Record<string, u
         missingImageTitles: exported.missingImageTitles,
         pendingFigureTitles: exported.pendingFigureTitles,
         ...checkResult(checkSessionDraft(state)),
-        note: "Tempel downloadMarkdown apa adanya di jawaban. Jika ada gambar hilang/masih diproses, sebutkan judulnya dan jangan klaim file sudah lengkap. Ingatkan user melakukan Update Field di Word untuk daftar isi/gambar/tabel.",
+        note: `Tempel downloadMarkdown apa adanya di jawaban. Jika ada gambar hilang/masih diproses, sebutkan judulnya dan jangan klaim file sudah lengkap.${resend} Ingatkan user melakukan Update Field di Word untuk daftar isi/gambar/tabel.`,
       };
     }
     case "generateFigure": {
@@ -1107,6 +1123,7 @@ async function announceJobDone(state: SessionState, job: ReportJob) {
 
     let fileLine: string;
     let pendingNote = "";
+    let awaitFigures: string[] = [];
     try {
       const exported = await exportSessionDocx({
         sessionId: state.id,
@@ -1118,8 +1135,11 @@ async function announceJobDone(state: SessionState, job: ReportJob) {
         diagrams: state.plan?.diagrams || [],
         figures: state.plan?.figures || [],
       });
-      fileLine = `[Unduh ${exported.name}](${exported.url}) (${Math.max(1, Math.round(exported.size / 1024))} KB)`;
-      if (exported.pendingFigures) pendingNote = `\n- Ilustrasi masih diproses: ${exported.pendingFigureTitles.join(", ")}. Unduh DOCX terbaru dari tab Draft setelah selesai.`;
+      fileLine = docxLink(exported);
+      if (exported.pendingFigures) {
+        awaitFigures = await pendingFigureIds(state.ownerId, state.id);
+        pendingNote = `\n- File ini belum memuat ilustrasi yang masih dibuat: ${exported.pendingFigureTitles.join(", ")}. DOCX lengkap dikirim otomatis di chat ini setelah selesai.`;
+      }
       if (exported.missingImages) pendingNote += `\n- Gambar belum tersedia: ${exported.missingImageTitles.join(", ")}. Placeholder tetap disimpan agar ekspor berikutnya bisa memasangnya.`;
     } catch (error) {
       console.error("[laporan] export DOCX otomatis gagal:", error);
@@ -1155,13 +1175,38 @@ async function announceJobDone(state: SessionState, job: ReportJob) {
     ].join("\n");
 
     await prisma.reportMessage.create({
-      data: { sessionId: state.id, role: "assistant", content, toolCalls: { tools: ["exportDocx"], jobDone: job.id } },
+      data: { sessionId: state.id, role: "assistant", content, toolCalls: { tools: ["exportDocx"], jobDone: job.id, ...(awaitFigures.length ? { awaitFigures } : {}) } },
     });
+    if (awaitFigures.length) void announceFigures(state);
   } catch (error) {
     console.error("[laporan] announceJobDone gagal:", error);
   } finally {
     announcing.delete(key);
   }
+}
+
+/** Kirim DOCX lengkap bila ada yang menunggu ilustrasi (lihat figure-followup.ts). */
+async function announceFigures(state: SessionState) {
+  try {
+    await sendCompletedDocx(state, () => exportSessionDocx({
+      sessionId: state.id,
+      ownerId: state.ownerId,
+      title: state.title || state.brief.title || state.brief.topic || "Laporan",
+      draft: state.draft || "",
+      brief: state.brief,
+      outline: state.plan?.outline || [],
+      diagrams: state.plan?.diagrams || [],
+      figures: state.plan?.figures || [],
+    }));
+  } catch (error) {
+    console.error("[laporan] announceFigures gagal:", error);
+  }
+}
+
+/** Dipanggil saat satu ilustrasi selesai atau gagal, supaya DOCX terkirim walau tab ditutup. */
+export async function announceSessionFigures(sessionId: string, ownerId: string) {
+  const row = await prisma.reportSession.findFirst({ where: { id: sessionId, ownerId } });
+  if (row) await announceFigures(loadState(row));
 }
 
 async function announceJobFailed(state: SessionState, job: ReportJob) {
@@ -1207,6 +1252,7 @@ export async function getSessionState(sessionId: string, ownerId: string) {
   if (!row) return null;
   const state = loadState(row);
   const job = await syncJobIntoSession(state);
+  void announceFigures(state); // cadangan bila proses berhenti sebelum DOCX lengkap terkirim
   return { state, job };
 }
 

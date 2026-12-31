@@ -23,6 +23,7 @@ import FeedbackButtons from "@/components/feedback/FeedbackButtons";
 import { LAPORAN_TOUR } from "@/lib/client/tours";
 import type { JournalVerification } from "@/lib/references/journal-check";
 import { getErrorMessage as baseErrorMessage, toPublicAssistantMessage } from "@/lib/errors";
+import { awaitedFigures } from "@/lib/client/pending-docx";
 import { jobAction, peekJob, runJobUntilDone, type ReportJob } from "@/lib/client/report-job";
 import { controlRun, fetchActiveRun, followRun, isRunLive, type AgentEvent, type AgentRunPublic } from "@/lib/client/agent-run";
 import type { VerifiedSource } from "@/lib/references/find-sources";
@@ -45,7 +46,7 @@ const MATERIAL_ACCEPT = [
 const getErrorMessage = (e: unknown) => baseErrorMessage(e, "Terjadi kesalahan.");
 
 interface SessionSummary { id: string; title: string | null; stage: string; jobId: string | null; updatedAt: string; incomplete?: boolean }
-interface ChatMessage { id: string; role: "user" | "assistant"; content: string; toolCalls?: { tools?: string[]; events?: string[]; runId?: string; status?: AgentRunPublic["status"]; error?: string } | null }
+interface ChatMessage { id: string; role: "user" | "assistant"; content: string; toolCalls?: { awaitFigures?: string[]; figuresDone?: string; tools?: string[]; events?: string[]; runId?: string; status?: AgentRunPublic["status"]; error?: string } | null }
 interface MaterialSummary { id: string; kind: string; title: string; fileName?: string; chars: number }
 interface PendingAttachment { id: string; file: File; preview: string | null }
 interface FigureJob { id: string; status: "queued" | "running" | "done" | "failed"; title: string; prompt: string; fileId: string | null; url: string | null; error: string | null; createdAt: string }
@@ -197,7 +198,8 @@ export default function LaporanPage() {
     const data = await api<{ session: SessionDetail; job: ReportJob | null; messages: ChatMessage[]; figures?: FigureJob[] }>(`/api/laporan/sessions/${id}`, { cache: "no-store" });
     if (activeIdRef.current !== id) return data;
     setDetail(data.session);
-    setMessages(data.messages);
+    // Riwayat yang sama tidak diganti, supaya pemuatan berkala tidak menggulir layar pengguna.
+    setMessages((current) => (JSON.stringify(current) === JSON.stringify(data.messages) ? current : data.messages));
     setJob(data.job);
     setFigures(data.figures ?? []);
     return data;
@@ -275,6 +277,26 @@ export default function LaporanPage() {
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [figuresPending, figures.length]);
+
+  // DOCX di chat menunggu ilustrasi: muat ulang sampai file lengkap terkirim.
+  const awaited = awaitedFigures(messages, figures);
+  const isAwaiting = Boolean(awaited);
+  useEffect(() => {
+    if (!activeId || !isAwaiting || sending) return;
+    const timer = window.setInterval(() => { loadDetail(activeId).catch(() => { /* coba lagi */ }); }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [activeId, isAwaiting, sending, loadDetail]);
+
+  // Tombol DOCX saat ilustrasi masih dibuat: tunggu selesai, paling lama 10 menit.
+  const [waitingExportFor, setWaitingExportFor] = useState<string | null>(null);
+  const waitingExport = waitingExportFor !== null && waitingExportFor === activeId;
+  const exportRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!waitingExport) return;
+    const run = () => { setWaitingExportFor(null); exportRef.current(); };
+    const timer = window.setTimeout(run, figuresPending ? 10 * 60_000 : 0);
+    return () => window.clearTimeout(timer);
+  }, [waitingExport, figuresPending]);
 
   // --------------------------------------------------------------- actions
   const createSession = async () => {
@@ -493,6 +515,8 @@ export default function LaporanPage() {
     } catch (e) { setError(getErrorMessage(e)); }
     finally { setExporting(false); }
   };
+
+  useEffect(() => { exportRef.current = () => { void exportDocx(); }; });
 
   const saveJournalVerification = async (id: string, journalVerification: JournalVerification | null) => {
     if (!activeId) return;
@@ -821,8 +845,9 @@ export default function LaporanPage() {
                         <select value={preset} onChange={(e) => setPreset(e.target.value as keyof typeof DOCX_PRESETS)} className="min-h-10 min-w-0 flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-sm">
                           {Object.entries(DOCX_PRESETS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
                         </select>
-                        <Button onClick={exportDocx} variant="primary" size="sm" className="min-h-10 shrink-0" disabled={exporting}>{exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} DOCX</Button>
+                        <Button onClick={() => { if (figuresPending && !waitingExport) { setWaitingExportFor(activeId); return; } setWaitingExportFor(null); void exportDocx(); }} variant="primary" size="sm" className="min-h-10 shrink-0" disabled={exporting}>{exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} {waitingExport ? "Unduh sekarang" : "DOCX"}</Button>
                       </div>
+                      {waitingExport && <p role="status" className="text-sm text-slate-600">Menunggu {figures.filter((f) => f.status === "queued" || f.status === "running").length} ilustrasi selesai. DOCX diunduh otomatis setelahnya, paling lama 10 menit lagi. Klik “Unduh sekarang” untuk file tanpa ilustrasi itu.</p>}
                       <Button onClick={makePresentation} variant="outline" size="sm" disabled={makingDeck} className="min-h-10 w-full">{makingDeck ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Presentation className="h-3.5 w-3.5" />} Buat presentasi dari laporan ini</Button>
                       <div className="flex items-center gap-1 text-sm text-emerald-700"><CheckCircle2 className="h-3 w-3" /> {detail.draft.split(/\s+/).length.toLocaleString("id-ID")} kata · {draftSections.length} bagian</div>
                       <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap rounded-xl bg-slate-50 p-3 text-[15px] leading-relaxed text-slate-800">{detail.draft}</pre>
@@ -920,6 +945,7 @@ export default function LaporanPage() {
                 )
               ))}
               {sending && (uploading ? <div role="status" className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" /> {uploadNote || "Membaca lampiran..."}</div> : <AgentRunProgress run={run} events={runEvents} startedAt={runStartedAt} lastBeatAt={lastBeatAt} onPause={pauseRun} onCancel={cancelRun} busy={runBusy} />)}
+              {awaited && <p role="status" className="flex items-center gap-2 text-sm text-slate-600"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Menunggu ilustrasi untuk DOCX lengkap: {awaited.finished} dari {awaited.total} selesai.</p>}
               <div ref={bottomRef} />
             </div>
           </div>

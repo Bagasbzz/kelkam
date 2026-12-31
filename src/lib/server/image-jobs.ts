@@ -161,6 +161,17 @@ export async function tickImageJobs(limit = 1): Promise<{ processed: string[] }>
   return { processed };
 }
 
+/** Proyek Presentasi memakai UUID; sesi Laporan memakai cuid. */
+const PRESENTATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Sesi Laporan bisa sedang menunggu ilustrasi ini untuk DOCX lengkap. */
+async function notifyReportSession(ownerId: string, sessionId: string | null) {
+  if (!sessionId || PRESENTATION_ID.test(sessionId)) return;
+  await import("@/lib/server/laporan/assistant")
+    .then(({ announceSessionFigures }) => announceSessionFigures(sessionId, ownerId))
+    .catch((error) => console.warn("[image-jobs] DOCX lengkap gagal dikirim:", error instanceof Error ? error.message.slice(0, 200) : error));
+}
+
 async function runImageJob(id: string) {
   // Mode maintenance (K8): biarkan tetap antre, dikerjakan setelah maintenance selesai.
   const pending = await prisma.imageJob.findUnique({ where: { id }, select: { ownerId: true } });
@@ -189,8 +200,9 @@ async function runImageJob(id: string) {
       where: { id, status: "running", attempts: job.attempts, startedAt: job.startedAt },
       data: { status: "done", fileUploadId: upload.id, finishedAt: new Date(), error: null },
     });
+    if (finished.count) await notifyReportSession(job.ownerId, job.sessionId);
     // Gambar usulan Presentasi langsung dipasang ke slidenya di server (editor tidak perlu terbuka).
-    if (finished.count && job.sessionId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(job.sessionId)) {
+    if (finished.count && job.sessionId && PRESENTATION_ID.test(job.sessionId)) {
       const sessionId = job.sessionId;
       await import("@/lib/server/presentasi/repository")
         .then(({ placeFinishedPlanImage }) => placeFinishedPlanImage(job.ownerId, sessionId, id, upload.id))
@@ -199,10 +211,11 @@ async function runImageJob(id: string) {
   } catch (err) {
     const message = toPublicErrorMessage(err, "Generate gambar gagal.");
     const exhausted = job.attempts >= MAX_ATTEMPTS;
-    await prisma.imageJob.updateMany({
+    const failed = await prisma.imageJob.updateMany({
       where: { id, status: "running", attempts: job.attempts, startedAt: job.startedAt },
       data: { status: exhausted ? "failed" : "queued", error: message, finishedAt: exhausted ? new Date() : null },
     });
+    if (exhausted && failed.count) await notifyReportSession(job.ownerId, job.sessionId);
     console.error(`[image-jobs] ${id} attempt ${job.attempts} failed:`, sanitizePublicErrorText(err instanceof Error ? err.message : "Generate gambar gagal.").slice(0, 400));
   }
 }
