@@ -453,6 +453,7 @@ test("art HTTP actions enforce authentication, CSRF, strict payload and shared i
     "@/lib/server/agent-runs/engine": {}, "@/lib/server/agent-runs/stream": {},
     "@/lib/presentation/export-pptx": {}, "./assistant": {}, "./repository": {},
     "@/lib/presentation/model": await import("../src/lib/presentation/model.ts"),
+    "@/lib/presentation/ai-images": await import("../src/lib/presentation/ai-images.ts"),
     "./state": await import("../src/lib/server/presentasi/state.ts"),
     "./art": {
       artJobSchema,

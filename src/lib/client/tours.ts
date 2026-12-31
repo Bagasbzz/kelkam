@@ -16,7 +16,7 @@ export const PRESENTASI_TOUR: TourStep[] = [
   { title: "Selamat datang di Presentasi AI", text: "AI menyusun slide dari materi atau laporanmu dengan desain yang selalu berbeda, lalu kamu bisa mengedit dan mengunduh PowerPoint." },
   { target: "ppt-mulai", title: "Mulai presentasi", text: "Tekan Buat presentasi. Bisa juga dari halaman Laporan lewat tombol Buat presentasi dari laporan ini." },
   { target: "ppt-chat", title: "Diskusi dengan AI", text: "Lampirkan Word, PDF, atau PPT, lalu sebutkan tujuan, audiens, durasi, dan kepadatan teks. AI membaca bahan, menyusun rencana, lalu menulis slide." },
-  { target: "ppt-rencana", title: "Pratinjau dan rencana", text: "Panel ini menampilkan rencana slide, tampilan, dan usulan gambar. Gambar sampul dan dua slide utama dibuat otomatis setelah hasil dipakai." },
+  { target: "ppt-rencana", title: "Pratinjau dan rencana", text: "Panel ini menampilkan rencana slide, tampilan, dan usulan gambar. Gambar AI memakai kuota dan hanya dibuat setelah Anda menyetujuinya di panel ini." },
   { target: "ppt-mode", title: "Chat AI atau Edit slide", text: "Pindah ke Edit slide untuk menggeser objek, mengganti teks dan gambar, atau mencoba gaya tampilan lain." },
   { target: "ppt-unduh", title: "Tayangkan dan unduh", text: "Tayangkan langsung di browser atau unduh PPTX yang tetap bisa diedit di PowerPoint. Tombol Cara pakai? di kanan bawah membuka panduan ini lagi." },
 ];

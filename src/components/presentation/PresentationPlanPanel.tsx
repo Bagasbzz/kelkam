@@ -9,6 +9,7 @@ import { layoutDesignedSlide, sceneFor, STYLE_EXAMPLES } from "@/lib/presentatio
 import { imageHref } from "@/lib/presentation/assets";
 import { figureDisplayCaption, type DocumentFigure } from "@/lib/presentation/document-figures";
 import type { DeckDesign, PresentationDeck, PresentationSlide } from "@/lib/presentation/model";
+import type { AiImagePreference } from "@/lib/presentation/ai-images";
 import styles from "./presentation.module.css";
 
 export interface ChatMaterial { id: string; fileId: string; title: string; fileName: string; kind: string; images?: { fileId: string; title: string; logo?: boolean }[] }
@@ -132,6 +133,27 @@ function PlannedImages({ root, revision, images, deck, canStart, onApply, onProj
   </div>;
 }
 
+const AI_IMAGE_OPTIONS: { id: AiImagePreference; label: string; help: string }[] = [
+  { id: "ask", label: "Tanyakan dulu", help: "AI boleh mengusulkan gambar. Tidak ada gambar yang dibuat sebelum Anda menekan tombol Buat gambar." },
+  { id: "auto", label: "Buat otomatis", help: "Setelah Anda memakai hasil AI, gambar sampul dan paling banyak dua gambar lain langsung dibuat. Setiap gambar memakai kuota AI." },
+  { id: "off", label: "Tanpa gambar AI", help: "AI tidak mengusulkan dan tidak membuat gambar. Gambar dari bahan Anda tetap bisa dipakai." },
+];
+
+/** Pilihan gambar AI, disimpan per presentasi. */
+function AiImageChoice({ root, value, disabled, onProject, onError }: { root: string; value: AiImagePreference; disabled: boolean; onProject: () => Promise<void>; onError: (message: string) => void }) {
+  const [saving, setSaving] = useState(false);
+  async function choose(aiImages: AiImagePreference) {
+    if (saving || aiImages === value) return;
+    setSaving(true);
+    try { await request(`${root}/preferences`, { aiImages }); await onProject(); } catch (e) { onError(getErrorMessage(e)); } finally { setSaving(false); }
+  }
+  return <section>
+    <h3>Gambar AI</h3>
+    <div className={styles.imageChoice} role="group" aria-label="Pilihan gambar AI">{AI_IMAGE_OPTIONS.map((option) => <button key={option.id} type="button" aria-pressed={option.id === value} disabled={disabled || saving} onClick={() => void choose(option.id)}>{option.label}</button>)}</div>
+    <p className={styles.help}>{AI_IMAGE_OPTIONS.find((option) => option.id === value)!.help}</p>
+  </section>;
+}
+
 interface PanelProps {
   root: string;
   revision: number;
@@ -140,6 +162,7 @@ interface PanelProps {
   showingProposal: boolean;
   fresh: boolean;
   plan?: ChatPlan | null;
+  aiImages?: AiImagePreference;
   materials: ChatMaterial[];
   source?: ChatSource | null;
   working: boolean;
@@ -174,7 +197,7 @@ function DocumentFigures({ figures, deck }: { figures: DocumentFigure[]; deck: P
   </section>;
 }
 
-export default function PresentationPlanPanel({ root, revision, deck, shownDeck, showingProposal, fresh, plan, materials, source, working, canPickTemplate, canChangeTemplate, canStartImages, chosenTemplate, currentTemplate, figures, onOpenSlide, onOpenGallery, onApplyArt, onProject, onError }: PanelProps) {
+export default function PresentationPlanPanel({ root, revision, deck, shownDeck, showingProposal, fresh, plan, aiImages = "ask", materials, source, working, canPickTemplate, canChangeTemplate, canStartImages, chosenTemplate, currentTemplate, figures, onOpenSlide, onOpenGallery, onApplyArt, onProject, onError }: PanelProps) {
   const [removing, setRemoving] = useState("");
   const [aiChooses, setAiChooses] = useState(false);
   const swatches = plan?.design ? [plan.design.primary, plan.design.accent, plan.design.background].filter((value): value is string => !!value && /^[0-9A-Fa-f]{6}$/.test(value)) : [];
@@ -208,6 +231,8 @@ export default function PresentationPlanPanel({ root, revision, deck, shownDeck,
       {!showingProposal && <button type="button" className={styles.secondaryAction} disabled={!canChangeTemplate} onClick={() => onOpenGallery()}><Palette size={15} /> Ganti template</button>}
       <div className={styles.thumbGrid}>{shownDeck.slides.map((item, index) => <SlideThumb key={item.id} deck={shownDeck} index={index} onOpen={() => onOpenSlide(index)} />)}</div>
     </section>}
+
+    <AiImageChoice root={root} value={aiImages} disabled={working} onProject={onProject} onError={onError} />
 
     {plan && <section>
       <h3>Rencana presentasi</h3>

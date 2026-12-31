@@ -12,6 +12,7 @@ import { canRemove, removeObject, withoutEmptyBody } from "@/lib/presentation/ed
 import { sceneFor } from "@/lib/presentation/design";
 import { imageHref } from "@/lib/presentation/assets";
 import { documentFigures, figureDisplayCaption, figureSlideTitle, type DocumentFigure } from "@/lib/presentation/document-figures";
+import type { AiImagePreference } from "@/lib/presentation/ai-images";
 import { applyTemplate, currentTemplate, type KitTemplate } from "@/lib/presentation/sample-deck";
 import { CATALOG_PAIR_IDS, FONT_PAIRS, type FontPairId } from "@/lib/presentation/fonts";
 import PresentationChat, { type ChatMessage } from "./PresentationChat";
@@ -31,7 +32,7 @@ interface Project {
   id: string; revision: number; deck: PresentationDeck;
   history: { revision: number; title: string; createdAt: string }[];
   proposal?: { runId: string; baseRevision: number; deck: PresentationDeck } | null;
-  chat?: { messages: ChatMessage[] }; materials?: ChatMaterial[]; plan?: ChatPlan | null; source?: ChatSource | null;
+  chat?: { messages: ChatMessage[] }; materials?: ChatMaterial[]; plan?: ChatPlan | null; source?: ChatSource | null; aiImages?: AiImagePreference;
 }
 const LAYOUT_LABELS: Record<PresentationSlide["layout"], string> = {
   title: "Pembuka", split: "Sorotan", cards: "Kartu gagasan", timeline: "Alur", statement: "Pesan besar",
@@ -48,6 +49,20 @@ function mergeSlide(item: PresentationSlide, patch: Partial<PresentationSlide>):
 /** Komposisi template baru (kit); layout lama dipetakan ke padanannya saat ditampilkan. */
 const KIT_LAYOUTS = [...DESIGN_LAYOUT_IDS.slice(0, 4), "cards", ...DESIGN_LAYOUT_IDS.slice(4)] as const;
 const LEGACY_TO_KIT: Partial<Record<PresentationSlide["layout"], PresentationSlide["layout"]>> = { title: "cover", split: "bullets", timeline: "process", statement: "quote" };
+
+const AI_IMAGE_NOTE: Record<AiImagePreference, string> = {
+  ask: "Tidak ada gambar AI yang dibuat tanpa persetujuan Anda.",
+  auto: "Gambar AI dibuat setelah Anda menggunakan hasil ini, sesuai pilihan Buat otomatis.",
+  off: "Presentasi ini tidak memakai gambar AI.",
+};
+/** Pemberitahuan setelah hasil dipakai, sesuai keadaan sebenarnya. */
+function acceptNotice(project: Project) {
+  const images = project.plan?.images ?? [];
+  const running = images.filter((image) => image.jobId && !project.deck.slides.find((item) => item.id === image.slideId)?.art).length;
+  if (project.aiImages === "auto") return running ? `Hasil diterapkan. ${running} gambar AI sedang dibuat dan dipasang bila selesai.` : "Hasil diterapkan. Tidak ada gambar AI yang dibuat.";
+  const waiting = images.filter((image) => !image.jobId).length;
+  return waiting && project.aiImages !== "off" ? `Hasil diterapkan. Ada ${waiting} usulan gambar AI di panel Rencana. Gambar baru dibuat setelah Anda menekan tombolnya.` : "Hasil diterapkan.";
+}
 
 async function api<T>(url: string, body?: unknown, method = "POST", signal?: AbortSignal): Promise<T> {
   const response = await authenticatedFetch(url, {
@@ -220,7 +235,11 @@ function DeckEditor({ initial, onClose }: { initial: Project; onClose: () => voi
     try { setRun((await api<{ run: AgentRunPublic }>(`${root}/run`, { runId: run.id, action: "cancel" })).run); }
     catch (e) { setError(getErrorMessage(e)); }
   }
-  async function reloadProject() { adopt((await api<{ project: Project }>(root)).project); }
+  async function reloadProject() {
+    const next = (await api<{ project: Project }>(root)).project;
+    // Perubahan yang belum disimpan tidak hilang karena pengguna mengubah bahan atau pilihan gambar AI.
+    if (dirty && next.revision === project.revision && !next.proposal) setProject(next); else adopt(next);
+  }
   /** Pasang gambar hasil AI ke slide. Bila tidak ada perubahan lain, langsung disimpan. */
   function applyArt(items: ArtPlacement[]) {
     if (disabled || !items.length) return;
@@ -241,7 +260,11 @@ function DeckEditor({ initial, onClose }: { initial: Project; onClose: () => voi
   const dirtyRef = useRef(dirty);
   useEffect(() => { dirtyRef.current = dirty; }, [dirty]);
   const [handledArt, setHandledArt] = useState<string[]>([]);
-  const pendingArt = (project.plan?.images ?? []).filter((image) => image.jobId && image.slideId && !handledArt.includes(image.jobId) && !deck.slides.find((item) => item.id === image.slideId)?.art);
+  /** Kegagalan hanya diberitahukan untuk gambar yang prosesnya terlihat berjalan di sesi ini, bukan kegagalan lama. */
+  const watchedArt = useRef(false);
+  const artTries = useRef<Record<string, number>>({});
+  // Dibandingkan dengan deck di server: gambar yang dihapus pengguna di editor tidak boleh dipasang lagi.
+  const pendingArt = (project.plan?.images ?? []).filter((image) => image.jobId && image.slideId && !handledArt.includes(image.jobId) && !project.deck.slides.find((item) => item.id === image.slideId)?.art);
   const pendingArtKey = pendingArt.map((image) => image.jobId).join("|");
   useEffect(() => {
     if (!pendingArtKey) return;
@@ -250,24 +273,39 @@ function DeckEditor({ initial, onClose }: { initial: Project; onClose: () => voi
       let jobs: ArtJob[];
       try { jobs = (await api<{ jobs: ArtJob[] }>(`${root}/art`)).jobs; } catch { return; }
       if (stopped) return;
-      const finished = pendingArt.flatMap((image) => {
+      if (jobs.some((job) => (job.status === "queued" || job.status === "running") && pendingArt.some((image) => image.jobId === job.id))) watchedArt.current = true;
+      const ended = pendingArt.flatMap((image) => {
         const job = jobs.find((item) => item.id === image.jobId);
         return job && (job.status === "done" || job.status === "failed") ? [{ image, job }] : [];
       });
-      if (!finished.length) return;
+      if (!ended.length) return;
       if (!dirtyRef.current && busyRef.current) return; // tunggu proses AI selesai, lalu muat ulang
+      // Status diambil dari slide di server, bukan dari job: job yang selesai belum tentu terpasang.
+      let latest: Project;
+      try { latest = (await api<{ project: Project }>(root)).project; } catch { return; } // dicoba lagi pada pemeriksaan berikutnya
+      if (stopped) return;
+      const onSlide = ({ image, job }: (typeof ended)[number]) => job.status === "done" && !!job.fileId && latest.deck.slides.find((item) => item.id === image.slideId)?.art?.fileId === job.fileId;
+      // Server memasang gambar sesaat setelah job selesai; beri dua kesempatan sebelum dianggap tidak dipasang.
+      const finished = ended.filter((item) => {
+        if (item.job.status === "failed" || onSlide(item)) return true;
+        const tries = (artTries.current[item.job.id] ?? 0) + 1;
+        artTries.current[item.job.id] = tries;
+        return tries > 2;
+      });
+      if (!finished.length) return;
       setHandledArt((current) => [...current, ...finished.map(({ image }) => image.jobId!)]);
-      const placed = finished.filter(({ job }) => job.status === "done" && job.fileId);
-      if (!placed.length) return;
+      const placed = finished.filter(onSlide);
+      const failed = finished.filter(({ job }) => job.status === "failed").length;
+      const failure = failed && watchedArt.current ? `${failed} gambar AI gagal dibuat. Lihat panel Rencana untuk penyebabnya.` : "";
+      if (!placed.length) { if (failure) setNotice(failure); return; }
+      const count = placed.length > 1 ? `${placed.length} gambar AI` : "Gambar AI";
       if (dirtyRef.current) {
         setDeck((current) => ({ ...current, slides: current.slides.map((item) => {
           const hit = placed.find(({ image }) => image.slideId === item.id);
           return hit && !item.art && !item.locked ? { ...item, art: { fileId: hit.job.fileId!, role: hit.image.role, alt: hit.image.prompt.slice(0, 300) }, adjustments: (item.adjustments || []).filter((entry) => entry.target !== "art") } : item;
         }) }));
-        setNotice("Gambar AI selesai dan dipasang. Simpan perubahan untuk menyimpannya.");
-      } else {
-        try { adopt((await api<{ project: Project }>(root)).project); setNotice(placed.length > 1 ? `${placed.length} gambar AI selesai dan dipasang.` : "Gambar AI selesai dan dipasang."); } catch { /* dicoba lagi saat muat ulang berikutnya */ }
-      }
+        setNotice(`${count} selesai dan dipasang. Simpan perubahan untuk menyimpannya. ${failure}`.trim());
+      } else { adopt(latest); setNotice(`${count} selesai dan dipasang. ${failure}`.trim()); }
     };
     void check();
     const timer = window.setInterval(() => void check(), 6000);
@@ -405,10 +443,10 @@ function DeckEditor({ initial, onClose }: { initial: Project; onClose: () => voi
     {error && <div role="alert" className={styles.error}><span>{error}</span><button onClick={() => void action(async () => { if (!dirty || window.confirm("Muat ulang akan mengganti perubahan yang belum disimpan.")) adopt((await api<{ project: Project }>(root)).project); })}>Muat ulang hasil</button><button onClick={() => setError("")} aria-label="Tutup pesan"><X size={16} /></button></div>}
     {notice && <p role="status" className={styles.notice}>{notice}</p>}
     {((view === "edit" && (busy || live)) || run?.status === "paused") && <div className={styles.runStatus} role="status"><Loader2 size={16} className={busy || live ? "animate-spin" : ""} /><span>{run ? describeRunStatus(run) : "Menyiapkan slide Anda..."} {events.at(-1)?.text}</span>{run && (live || run.status === "paused") && <button onClick={() => void cancelRun()}>Batalkan</button>}{run?.status === "paused" && <button disabled={busy || dirty} onClick={resume}>Lanjutkan</button>}</div>}
-    {project.proposal && <div className={styles.proposal}><div><strong>Hasil AI siap ditinjau.</strong> <span className={styles.proposalHint}>{view === "chat" ? "Pratinjau ada di panel kanan." : "Pilih slide di kiri untuk melihatnya."} Gambar sampul dibuat otomatis setelah Anda menggunakan hasil ini.</span></div><button onClick={() => setShowProposal(!showProposal)}>{showProposal ? "Bandingkan versi sebelumnya" : "Lihat hasil AI"}</button><button disabled={busy || dirty || !showProposal} onClick={() => void action(async () => { adopt((await api<{ project: Project }>(`${root}/proposal`, { baseRevision: project.revision, runId: project.proposal!.runId, action: "accept" })).project); setNotice("Hasil diterapkan. Gambar AI untuk sampul dan slide utama sedang dibuat dan dipasang otomatis bila selesai."); })}><Check size={16} /> Gunakan hasil ini</button><button disabled={busy} onClick={() => void action(async () => { adopt((await api<{ project: Project }>(`${root}/proposal`, { baseRevision: project.revision, runId: project.proposal!.runId, action: "discard" })).project); })}>Abaikan</button></div>}
+    {project.proposal && <div className={styles.proposal}><div><strong>Hasil AI siap ditinjau.</strong> <span className={styles.proposalHint}>{view === "chat" ? "Pratinjau ada di panel kanan." : "Pilih slide di kiri untuk melihatnya."} {AI_IMAGE_NOTE[project.aiImages ?? "ask"]}</span></div><button onClick={() => setShowProposal(!showProposal)}>{showProposal ? "Bandingkan versi sebelumnya" : "Lihat hasil AI"}</button><button disabled={busy || dirty || !showProposal} onClick={() => void action(async () => { const next = (await api<{ project: Project }>(`${root}/proposal`, { baseRevision: project.revision, runId: project.proposal!.runId, action: "accept" })).project; adopt(next); setNotice(acceptNotice(next)); })}><Check size={16} /> Gunakan hasil ini</button><button disabled={busy} onClick={() => void action(async () => { adopt((await api<{ project: Project }>(`${root}/proposal`, { baseRevision: project.revision, runId: project.proposal!.runId, action: "discard" })).project); })}>Abaikan</button></div>}
     {view === "chat" ? <div className={styles.chatView}>
       <section data-tour="ppt-chat" className={styles.chatColumn} aria-label="Chat dengan AI presentasi"><PresentationChat root={root} figures={figures} messages={chatMessages} sourceTitle={project.source?.title} question={waitingQuestion} run={run} events={events} startedAt={startedAt} lastBeatAt={lastBeatAt} working={busy || live} blockedReason={chatBlocked} onSend={sendChat} onCancel={() => void cancelRun()} onProject={reloadProject} onError={setError} /></section>
-      <aside data-tour="ppt-rencana" className={styles.chatAside} aria-label="Pratinjau slide dan rencana"><PresentationPlanPanel root={root} revision={project.revision} deck={deck} shownDeck={activeDeck} showingProposal={showProposal && !!project.proposal} fresh={fresh} plan={project.plan} materials={project.materials ?? []} source={project.source} working={busy || live} canPickTemplate={!chatBlocked && !busy && !live} canChangeTemplate={!disabled && !fresh} canStartImages={!fresh && !dirty && !disabled} chosenTemplate={chosenTemplate} currentTemplate={fresh ? undefined : template?.label} figures={figures} onOpenSlide={(i) => { setSelected(i); setTarget("title"); setPanel("edit"); setView("edit"); }} onOpenGallery={(initial) => setGallery({ mode: fresh ? "start" : "change", initial })} onApplyArt={applyArt} onProject={reloadProject} onError={setError} /></aside>
+      <aside data-tour="ppt-rencana" className={styles.chatAside} aria-label="Pratinjau slide dan rencana"><PresentationPlanPanel root={root} revision={project.revision} deck={deck} shownDeck={activeDeck} showingProposal={showProposal && !!project.proposal} fresh={fresh} plan={project.plan} aiImages={project.aiImages} materials={project.materials ?? []} source={project.source} working={busy || live} canPickTemplate={!chatBlocked && !busy && !live} canChangeTemplate={!disabled && !fresh} canStartImages={!fresh && !dirty && !disabled} chosenTemplate={chosenTemplate} currentTemplate={fresh ? undefined : template?.label} figures={figures} onOpenSlide={(i) => { setSelected(i); setTarget("title"); setPanel("edit"); setView("edit"); }} onOpenGallery={(initial) => setGallery({ mode: fresh ? "start" : "change", initial })} onApplyArt={applyArt} onProject={reloadProject} onError={setError} /></aside>
     </div> : noSlides ? <div className={styles.emptyEditor}>
       <Presentation size={36} aria-hidden="true" />
       <h2>Belum ada slide</h2>

@@ -175,14 +175,15 @@ export async function startPlannedArt(ownerId: string, projectId: string, input:
   return { job, project: await recordPlanImageJob(ownerId, projectId, input.planImage, slide.id, job.id) };
 }
 
-/** Images started automatically after an AI deck is accepted (cover first). */
+/** Images started after an AI deck is accepted, only when the user chose "auto" (cover first). */
 const AUTO_IMAGES = 3;
 
 /**
- * Owner decision (2026-11-09): an accepted AI deck gets its cover and up to two key slides illustrated
- * without an extra click. Slides that already have a picture, or are locked, are skipped.
+ * Keputusan pemilik K34 (menggantikan 2026-11-09): gambar AI memakai kuota, jadi hanya dibuat otomatis bila
+ * pengguna memilih "Buat otomatis" untuk presentasi ini. Slide bergambar atau terkunci dilewati.
  */
 export async function autoStartDeckImages(ownerId: string, projectId: string) {
+  if ((await readPresentationState(ownerId, projectId)).aiImages !== "auto") return;
   await ensureCoverPlanImage(ownerId, projectId);
   const state = await readPresentationState(ownerId, projectId);
   const images = state.plan?.images ?? [];

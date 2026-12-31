@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ANIMATION_PRESETS, deckSchema, SLIDE_MOTIONS, type PresentationDeck, type PresentationSlide } from "@/lib/presentation/model";
 import { deckDesignSchema } from "@/lib/presentation/model";
 import { STYLE_EXAMPLES } from "@/lib/presentation/design";
+import { AI_IMAGE_PREFERENCES } from "@/lib/presentation/ai-images";
 import { withoutArt } from "@/lib/presentation/image-layout";
 
 export const revisionSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER - 1);
@@ -82,6 +83,8 @@ export const planInputSchema = z.object({
   slides: z.array(planSlideSchema).min(1).max(MAX_CHAT_SLIDES),
   images: z.array(planImageSchema).max(8).optional(),
   omitted: short(800).optional(),
+  // Hanya boleh mematikan: AI tidak berwenang menyetujui pemakaian kuota gambar atas nama pengguna.
+  aiImages: z.literal("off").optional(),
   // fileId gambar dari dokumen/laporan yang disetujui pengguna untuk masuk slide; [] bila pengguna menolak.
   // Maksimum 10: deck memuat paling banyak 12 aset gambar termasuk logo dan gambar sampul.
   figures: z.array(fileIdSchema).max(10).optional(),
@@ -125,6 +128,8 @@ export const envelopeSchema = z.object({
   materials: z.array(materialSchema).max(MAX_PRESENTATION_MATERIALS).optional(),
   plan: planSchema.optional(),
   source: sourceSchema.optional(),
+  // Tidak ada = "ask": gambar AI hanya dibuat setelah pengguna menekan tombol.
+  aiImages: z.enum(AI_IMAGE_PREFERENCES).optional(),
 }).strict();
 export type PresentationEnvelope = z.infer<typeof envelopeSchema>;
 
@@ -160,6 +165,7 @@ export function projectPayload(state: PresentationEnvelope) {
     ...(state.materials ? { materials: state.materials } : {}),
     ...(state.plan ? { plan: state.plan } : {}),
     ...(state.source ? { source: state.source } : {}),
+    ...(state.aiImages ? { aiImages: state.aiImages } : {}),
     history: state.history.map(({ revision, deck, createdAt }) => ({ revision, title: deck.title, createdAt })),
   };
 }

@@ -710,3 +710,40 @@ test("editor: hapus kartu, urungkan dengan Ctrl+Z, dan kartu kosong dibuang saat
   assert.deepEqual(saved[0].slides[0].body, ["Satu", "Tiga"]);
   assert.deepEqual(body(), ["Satu", "Tiga"]);
 });
+
+test("status gambar AI mengikuti slide yang sebenarnya: selesai tetapi tidak terpasang tidak diklaim terpasang", async (t) => {
+  const deck = deckFixture();
+  delete deck.slides[0].art;
+  const image = { slide: 1, prompt: "Ilustrasi kampus", role: "hero" as const, slideId: deck.slides[0].id, jobId: "job-1" };
+  const plan = { goal: "g", audience: "a", minutes: 5, density: "ringkas" as const, slides: [], images: [image] };
+  const project = { id: "p", revision: 2, deck, plan, history: [{ revision: 1, title: "Lama", createdAt: "2026-11-06T00:00:00Z" }] };
+  async function open(serverDeck: () => model.PresentationDeck, job: object) {
+    const hooks = hooksFixture({ click() {} });
+    t.after(hooks.cleanup);
+    const timers: (() => void)[] = [];
+    let polled = 0;
+    const workspaceModule = await loadComponent("PresentationWorkspace.tsx", hooks.react, {
+      "@/components/AuthProvider": { useAuth: () => ({ user: { id: "o" }, loading: false }), authenticatedFetch: async (url: string) => {
+        if (url.endsWith("/art")) { polled++; return Response.json({ success: true, jobs: [job] }); }
+        return Response.json(url === "/api/presentasi" ? { success: true, projects: [{ id: "p", title: deck.title, revision: 2, updatedAt: "2026-11-06T00:00:00Z" }] } : { success: true, project: { ...project, deck: polled ? serverDeck() : deck } });
+      } },
+      "@/lib/client/agent-run": { fetchActiveRun: async () => null, isRunLive: () => false },
+      "@/lib/errors": { getErrorMessage: (error: Error) => error.message },
+      "./PresentationChat": { default: () => null }, "./PresentationPlanPanel": { default: () => null },
+      "./SlideCanvas": { default: () => null, TARGET_LABELS: {} }, "./SlidePlayer": { default: () => null }, "./VisualControls": { default: () => null },
+    }, { URLSearchParams, window: { setInterval: (run: () => void) => { timers.push(run); return timers.length; }, clearInterval() {}, addEventListener() {}, removeEventListener() {}, confirm: () => true, location: { search: "", pathname: "/presentasi" }, history: { replaceState() {} } } });
+    const library = hooks.render(workspaceModule.default);
+    hooks.render(library.type as Component, library.props); await flush();
+    await invoke(button(hooks.render(library.type as Component, library.props), deck.title), "onClick");
+    const editor = hooks.render(library.type as Component, library.props);
+    const render = () => hooks.render(editor.type as Component, editor.props);
+    render();
+    for (let i = 0; i < 4; i++) { for (let k = 0; k < 6; k++) await flush(); render(); timers.at(-1)?.(); }
+    for (let k = 0; k < 6; k++) await flush();
+    return content(render());
+  }
+  const done = { id: "job-1", status: "done", title: "", fileId: "ai-1", error: null };
+  assert.doesNotMatch(await open(() => deck, done), /dipasang/);
+  const withArt = { ...deck, slides: deck.slides.map((slide, i) => i ? slide : { ...slide, art: { fileId: "ai-1", role: "hero" as const, alt: "x" } }) };
+  assert.match(await open(() => withArt, done), /Gambar AI selesai dan dipasang/);
+});

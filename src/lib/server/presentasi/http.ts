@@ -8,8 +8,9 @@ import { streamAgentRun } from "@/lib/server/agent-runs/stream";
 import { exportDeckPptx } from "@/lib/presentation/export-pptx";
 import { deckSchema, THEME_IDS } from "@/lib/presentation/model";
 import { startPresentationChatRun, startPresentationRun } from "./assistant";
-import { addPresentationMaterial, createPresentation, createPresentationFromReport, deletePresentation, getPresentation, importReportText, linkReportSession, listPresentations, removePresentationMaterial, resolvePresentationProposal, restorePresentation, savePresentation, snapshotPresentation } from "./repository";
+import { addPresentationMaterial, createPresentation, createPresentationFromReport, deletePresentation, getPresentation, importReportText, linkReportSession, listPresentations, removePresentationMaterial, setAiImagePreference, resolvePresentationProposal, restorePresentation, savePresentation, snapshotPresentation } from "./repository";
 import { chatTurnSchema, generateSchema, PresentationError, reviseSchema, revisionSchema } from "./state";
+import { AI_IMAGE_PREFERENCES } from "@/lib/presentation/ai-images";
 import { artJobSchema, autoStartDeckImages, listPresentationArt, loadPresentationAssets, planArtSchema, startPlannedArt, startPresentationArt } from "./art";
 
 const privateHeaders = { "Cache-Control": "private, no-store" };
@@ -18,6 +19,7 @@ const baseSchema = z.object({ baseRevision: revisionSchema }).strict();
 const runSchema = z.object({ runId: z.string().min(1).max(100), action: z.enum(["continue", "pause", "cancel", "resume"]) }).strict();
 const restoreSchema = baseSchema.extend({ revision: revisionSchema });
 const proposalSchema = baseSchema.extend({ runId: z.string().min(1).max(100), action: z.enum(["accept", "discard"]) });
+const preferencesSchema = z.object({ aiImages: z.enum(AI_IMAGE_PREFERENCES) }).strict();
 const importSchema = baseSchema.extend({ sessionId: z.string().min(1).max(100) });
 const patchSchema = baseSchema.extend({ deck: deckSchema });
 const createSchema = z.object({ theme: z.enum(THEME_IDS) }).strict();
@@ -28,7 +30,7 @@ const materialPostSchema = z.object({
 const materialDeleteSchema = z.object({ materialId: z.string().min(1).max(40) }).strict();
 const linkSchema = z.object({ sessionId: z.string().min(1).max(100) }).strict();
 
-export type PresentationAction = "list" | "create" | "create-from-report" | "get" | "save" | "delete" | "restore" | "proposal" | "export" | "generate" | "revise" | "chat" | "materials-post" | "materials-delete" | "link-report" | "run-get" | "run-post" | "import-report" | "art-get" | "art-post";
+export type PresentationAction = "list" | "create" | "create-from-report" | "get" | "save" | "delete" | "restore" | "proposal" | "preferences" | "export" | "generate" | "revise" | "chat" | "materials-post" | "materials-delete" | "link-report" | "run-get" | "run-post" | "import-report" | "art-get" | "art-post";
 export type PresentationRouteContext = { params: Promise<{ projectId: string }> };
 
 async function body<T>(req: Request, schema: z.ZodType<T>, maxBytes = 256 * 1024): Promise<T> {
@@ -88,9 +90,13 @@ export async function presentationRequest(req: Request, action: PresentationActi
       const input = await body(req, proposalSchema, 1024);
       const resolved = await resolvePresentationProposal(ownerId, id, input.baseRevision, input.action, input.runId);
       if (input.action !== "accept") return json({ success: true, project: resolved });
-      // Accepted AI deck: start the cover (and up to two key slides) images right away; the editor places them when done.
+      // Hanya berjalan bila pengguna memilih "Buat otomatis" (lihat autoStartDeckImages).
       await autoStartDeckImages(ownerId, id).catch((error) => console.error("[presentasi] gambar otomatis gagal dimulai:", error instanceof Error ? error.message : error));
       return json({ success: true, project: await getPresentation(ownerId, id) });
+    }
+    if (action === "preferences") {
+      const input = await body(req, preferencesSchema, 1024);
+      return json({ success: true, project: await setAiImagePreference(ownerId, id, input.aiImages) });
     }
     if (action === "export") {
       const input = await body(req, baseSchema, 1024);

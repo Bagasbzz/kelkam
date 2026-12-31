@@ -5,6 +5,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
 import { deckSchema, slideSchema, type PresentationDeck, type PresentationSlide, type PresentationTheme } from "@/lib/presentation/model";
 import { assertRevision, enforceAiDeck, generateSchema, reviseSchema, chatTurnSchema, nextEnvelope, PresentationError, projectPayload, readEnvelope, planInputSchema, MAX_CHAT_CONTENT, MAX_CHAT_MESSAGES, MAX_CHAT_SLIDES, MAX_PRESENTATION_MATERIALS, type PresentationChatMessage, type PresentationEnvelope, type PresentationPlanInput, type RunOperation } from "./state";
+import { declinesAiImages, type AiImagePreference } from "@/lib/presentation/ai-images";
 import { IMAGE_LAYOUTS, withoutArt } from "@/lib/presentation/image-layout";
 import { splitCrowdedFigures } from "@/lib/presentation/split-slides";
 import { fitArtLayouts, releasedArtNote, releaseInvalidArt, validatePresentationArt } from "./art";
@@ -175,6 +176,18 @@ function trimChat(messages: PresentationChatMessage[]) {
   return messages.slice(-MAX_CHAT_MESSAGES).map((message) => ({ ...message, content: message.content.slice(0, MAX_CHAT_CONTENT) }));
 }
 
+/** Gambar AI dimatikan: usulan yang belum dibuat dibuang, gambar yang sudah jadi tidak disentuh. */
+function withoutAiImages(state: PresentationEnvelope): PresentationEnvelope {
+  return { ...state, aiImages: "off", ...(state.plan?.images ? { plan: { ...state.plan, images: state.plan.images.filter((image) => image.jobId) } } : {}) };
+}
+
+export async function setAiImagePreference(ownerId: string, projectId: string, aiImages: AiImagePreference) {
+  return prisma.$transaction(async (tx) => {
+    const state = await lockedProject(tx, ownerId, projectId);
+    return writeProject(tx, ownerId, aiImages === "off" ? withoutAiImages(state) : { ...state, aiImages });
+  });
+}
+
 export async function appendChatMessage(ownerId: string, projectId: string, message: Omit<PresentationChatMessage, "id" | "at"> & { id?: string }) {
   return prisma.$transaction(async (tx) => {
     const state = await lockedProject(tx, ownerId, projectId);
@@ -182,7 +195,8 @@ export async function appendChatMessage(ownerId: string, projectId: string, mess
     // A reconnect can deliver the same finished run twice; one run answers once.
     if (message.runId && messages.some((item) => item.runId === message.runId && item.role === message.role)) return projectPayload(state);
     const next = { ...message, id: message.id ?? crypto.randomUUID(), at: nowIso(), content: message.content.slice(0, MAX_CHAT_CONTENT) };
-    return writeProject(tx, ownerId, { ...state, chat: { messages: trimChat([...messages, next]) } });
+    const declined = message.role === "user" && declinesAiImages(message.content);
+    return writeProject(tx, ownerId, { ...(declined ? withoutAiImages(state) : state), chat: { messages: trimChat([...messages, next]) } });
   });
 }
 
@@ -204,7 +218,8 @@ export async function savePresentationPlan(ownerId: string, projectId: string, r
     if (!run) throw new PresentationError(404, "Run tidak ditemukan.");
     if (!claimToken || run.lockToken !== claimToken) throw new PresentationError(409, "Klaim worker sudah berubah. Rencana worker lama ditolak.");
     if (run.status !== "running" || run.control) throw new PresentationError(409, "Run telah dijeda atau dihentikan.");
-    const parsed = planInputSchema.parse(input);
+    const { aiImages: declined, ...parsed } = planInputSchema.parse(input);
+    const aiImages = declined ?? state.aiImages;
     // Gambar dari dokumen/laporan hanya masuk slide bila pengguna setuju; AI wajib menanyakannya dulu.
     const figures = documentFigures(state);
     // Jawaban pengguna dari giliran sebelumnya tetap berlaku bila rencana ditulis ulang tanpa figures.
@@ -215,11 +230,13 @@ export async function savePresentationPlan(ownerId: string, projectId: string, r
     const unknown = (parsed.figures ?? []).filter((fileId) => !figures.some((figure) => figure.fileId === fileId));
     if (unknown.length) return { error: `figures hanya boleh berisi fileId dari "Gambar dari dokumen". Tidak dikenal: ${unknown.slice(0, 5).join(", ")}.` };
     // A re-plan keeps the link to images the user already approved for the same suggestion.
-    const images = parsed.images?.map((image) => {
+    const images = (aiImages === "off" ? state.plan?.images?.filter((image) => image.jobId) : parsed.images)?.map((image) => {
       const known = state.plan?.images?.find((item) => item.slide === image.slide && item.prompt === image.prompt && item.role === image.role);
       return known?.jobId ? { ...image, slideId: known.slideId, jobId: known.jobId } : image;
     });
-    await writeProject(tx, ownerId, { ...state, plan: { ...parsed, ...(images ? { images } : {}), ...(approved ? { figures: approved } : {}), updatedAt: nowIso(), runId } });
+    const { images: _suggested, ...rest } = parsed;
+    void _suggested;
+    await writeProject(tx, ownerId, { ...state, ...(aiImages ? { aiImages } : {}), plan: { ...rest, ...(images?.length ? { images } : {}), ...(approved ? { figures: approved } : {}), updatedAt: nowIso(), runId } });
     return { success: true, slides: parsed.slides.length, density: parsed.density, ...(approved?.length ? { gambarDokumen: `${approved.length} gambar dokumen disetujui; pasang tiap gambar di slide yang membahasnya (layout figure, art.role cutout).` } : {}) };
   });
 }
