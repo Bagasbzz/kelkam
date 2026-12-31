@@ -90,6 +90,7 @@ Terakhir diperbarui: 2026-12-31
 | K34 | Gambar AI di Presentasi | Menggantikan pembuatan otomatis setelah "Gunakan hasil ini". Pilihan disimpan **per presentasi**: Tanya dulu (bawaan), Buat otomatis, atau Tanpa gambar AI. Kuota tidak dipotong tanpa persetujuan. Pesan seperti "tanpa gambar AI" langsung mematikannya; AI tidak bisa menyalakannya kembali. | Diminta di brief pemilik (bug 9, 2026-12-31) |
 | K35 | Ukuran huruf minimum isi Presentasi | Isi slide paling kecil **14 pt**. Yang tidak muat dipecah ke slide lanjutan: pada hasil AI, dan pada file PPTX yang diunduh (presentasi tersimpan tidak berubah). Keterangan gambar tetap 12 pt. Kotak yang ukurannya diatur sendiri oleh pengguna dihormati. |
 | K36 | Slide yang gagal pemeriksaan visual | Diperbaiki sendiri oleh sistem bila bisa. Sisanya dikembalikan ke AI paling banyak dua kali, lalu diserahkan dengan catatan yang jujur (sejalan dengan K17). Hanya slide bermasalah yang disentuh. |
+| K38 | Penilaian massal oleh AI Tugas | AI bekerja sampai selesai tanpa admin mengetik "lanjut". Batas per proses khusus Tugas: 150 langkah, 400 tool, 8 tool per langkah. Perintah menilai/menyimpan berlaku selama sesi chat, sampai admin melarang. Jumlah nilai tersimpan selalu dihitung dari database. | Dikerjakan 2026-12-31, lihat bagian 47 |
 
 ## 4. Rancangan ringkas per fitur
 
@@ -2469,7 +2470,7 @@ ulang dan sampul terisi otomatis; database logo kampus sekitar 30 kampus, wajib 
 - Tanpa migrasi database. Data lama tetap terbaca karena semua kolom baru opsional.
 - Fase 3 dan pemeriksaan visual otomatis: lihat bagian 46.
 
-## 46. Perbaikan bug keluhkampus.id, Fase 3 dan pemeriksaan visual (brief pemilik 2026-12-31, DIKERJAKAN, commit lokal, BELUM di-push)
+## 46. Perbaikan bug keluhkampus.id, Fase 3 dan pemeriksaan visual (brief pemilik 2026-12-31, DIKERJAKAN dan sudah di produksi, commit `604b9a7`)
 
 - **Bug 12, judul kartu panjang** (`5a815a3`): kapsul judul Penelitian Modern bertinggi tetap sehingga baris kedua biru di atas kartu biru.
   Judul mengecil sampai batas minimum lalu membungkus; ukurannya sama untuk satu baris kartu.
@@ -2486,3 +2487,21 @@ ulang dan sampul terisi otomatis; database logo kampus sekitar 30 kampus, wajib 
   barisnya sesuai. Di browser (akun uji lokal): kerangka daftar, acak dekorasi, dan unduhan PPTX. Belum diuji dengan AI sungguhan; editor
   belum dicek di layar HP.
 - Tanpa migrasi database. Presentasi lama tetap terbuka; sebagian teksnya bisa berubah warna atau ukuran karena aturan kontras dan 14 pt.
+- Setelah Fase 3: tombol "Coba lagi" saat proses AI Presentasi gagal (`00d25a7`), sudah di produksi.
+
+## 47. Perbaikan AI Tugas (permintaan pemilik 2026-12-31, DIKERJAKAN, commit lokal, BELUM di-push)
+
+Temuan dari riwayat chat produksi kelas A, B, dan C (hanya dibaca): 23 dari 42 balasan AI pada sesi rekap nilai adalah pesan gagal, dan
+AI menyatakan nilai Tugas 3 kelas A lengkap 28/28 padahal di database 20/28.
+
+- **Batas tool**: panggilan ke-5 dan seterusnya dalam satu langkah dijawab "Batas pemanggilan tool tercapai", sehingga AI berhenti setelah 4 nilai.
+  Kini kelebihan dinyatakan ditunda dan dipanggil lagi. Batas khusus Tugas lihat K38 (`runLimits`); Laporan, Presentasi, dan Diagram tetap.
+- **Gangguan layanan**: Tugas mencoba 6 kali dengan jeda (dulu 3 kali tanpa jeda). Waktu habis karena sisa segmen pendek tidak dihitung gangguan.
+- **Lanjutan**: proses yang gagal atau menunggu jawaban diteruskan dari langkah tersimpan (maksimal 24 jam), bukan mulai baru dari teks chat.
+  Jawaban AI yang meminta "ketik lanjut" diteruskan sendiri selama ada kemajuan (`continueInstead`).
+- **Izin menyimpan** (`grading.ts`): dibaca dari pesan admin di tabel chat, bukan dari riwayat kerja AI. "Simpan semua" dan "penilaiannya" dikenali;
+  "jangan simpan nilai dulu" menutup izin.
+- **Jumlah tersimpan**: status dari database dikirim ke AI di setiap langkah dan ditulis di akhir jawaban (`finalizeReply`).
+- **Kelas besar** (`paging.ts`): listSubmissions, listStudents, listMissing, dan rekapNilai dibagi per halaman (`offset`), tidak lagi terpotong 14.000 karakter.
+- Verifikasi lokal: seluruh `npm test`, `tsc`, `eslint`, `security:check`, dan build lulus; AI dan database memakai tiruan.
+- Belum terbukti: penyebab pasti gangguan layanan AI (log server belum dicek). Belum diuji dengan AI sungguhan. Tanpa migrasi database.
