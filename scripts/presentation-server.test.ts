@@ -689,8 +689,14 @@ test("repository rejects unauthorized manual and AI art before any deck/proposal
   owned = false;
   await assert.rejects(savePresentation("owner-a", current.deck.id, 1, output), /tidak ditemukan/);
   owned = true;
-  await assert.rejects(commitRun("owner-a", current.deck.id, "run-a", output, "claim-a"), /hasil gambar selesai/);
   assert.equal(writes, 0);
+  // AI memakai gambar yang tidak diizinkan: deck tetap tersimpan, tetapi gambarnya tidak pernah dipakai.
+  const released = await commitRun("owner-a", current.deck.id, "run-a", output, "claim-a");
+  assert.match(String((released as { gambarDilepas?: string }).gambarDilepas), /slide 1 .*tidak ada di daftar/);
+  assert.ok(!JSON.stringify(current).includes("generated-art"));
+  assert.equal(current.proposal?.deck.slides.length, output.slides.length);
+  current = { ...current, proposal: undefined };
+  writes = 0;
   authorizedJob = true;
   await commitRun("owner-a", current.deck.id, "run-a", output, "claim-a");
   assert.equal(writes, 1);
@@ -917,4 +923,30 @@ test("stream emits owned initial run before work on fresh/reconnected streams an
   assert.doesNotMatch(foreign, /project-owned/);
   assert.equal(workCalls, 2, "foreign owner must not reach worker");
   assert.equal(lookupCalls, 3);
+});
+
+test("deck 20 slide dengan satu gambar hilang: hanya slide itu yang dilepas gambarnya, sisanya utuh", async () => {
+  const { releaseInvalidArt } = await import("../src/lib/server/presentasi/art.ts");
+  const { randomUUID } = await import("node:crypto");
+  const existing = state().deck;
+  const art = (fileId: string) => ({ fileId, role: "cutout" as const, alt: "Gambar" });
+  const slides = Array.from({ length: 20 }, (_, i) => ({ ...existing.slides[0], id: randomUUID(), title: `Slide ${i + 1}`, locked: false, body: ["Satu", "Dua"], layout: "figure" as const,
+    ...(i < 4 ? { art: art(["ada", "hilang", "asing", "ada"][i]) } : {}), adjustments: [{ target: "art" as const, x: 1, y: 1, w: 3, h: 3 }] }));
+  const db = {
+    fileUpload: { findFirst: async ({ where }: { where: { id: string; ownerId: string } }) => { assert.equal(where.ownerId, "owner-a"); return where.id === "hilang" ? null : { mime: "image/png", size: 1000 }; } },
+    imageJob: { findFirst: async () => null },
+  } as unknown as Parameters<typeof releaseInvalidArt>[4];
+  const result = await releaseInvalidArt("owner-a", existing.id, { slides, design: undefined }, existing, db, new Set(["ada", "hilang"]));
+  assert.deepEqual(result.released.map((item) => item.slide), [2, 3]);
+  assert.equal(result.slides.length, 20);
+  assert.equal(result.slides[1].art, undefined);
+  assert.equal(result.slides[1].layout, "bullets");
+  assert.equal(result.slides[1].adjustments, undefined);
+  assert.deepEqual(result.slides[1].body, ["Satu", "Dua"]);
+  result.slides.forEach((slide, i) => { if (i !== 1 && i !== 2) assert.equal(slide, slides[i], `slide ${i + 1} tidak berubah`); });
+
+  // Lebih dari 12 gambar: 12 pertama dipakai, sisanya dilepas tanpa menggagalkan deck.
+  const many = slides.map((slide, i) => ({ ...slide, art: art(`g${i}`) }));
+  const limited = await releaseInvalidArt("owner-a", existing.id, { slides: many, design: undefined }, existing, db, new Set(many.map((slide) => slide.art.fileId)));
+  assert.equal(limited.slides.filter((slide) => slide.art).length, 12);
 });

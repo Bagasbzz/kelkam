@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
 import { assertAiConfigured } from "@/lib/ai/client";
 import { UNTRUSTED_DATA_NOTICE, wrapUntrusted } from "@/lib/ai/guard";
-import type { PresentationDeck } from "@/lib/presentation/model";
+import type { PresentationDeck, PresentationSlide } from "@/lib/presentation/model";
 import { readUpload } from "@/lib/storage/upload";
 import { inspectImage, toPng } from "@/lib/server/image-convert";
 import { listImageJobs, startImageJob } from "@/lib/server/image-jobs";
@@ -19,6 +19,9 @@ export const artJobSchema = z.object({
 }).strict();
 /** Approves one image the AI suggested in its plan; prompt and role come from the stored plan, not the client. */
 export const planArtSchema = z.object({ baseRevision: revisionSchema, planImage: z.number().int().min(0).max(7) }).strict();
+
+/** Komposisi yang bertumpu pada gambar. */
+const IMAGE_LAYOUTS = new Set<PresentationSlide["layout"]>(["figure", "photo"]);
 
 type ArtDatabase = Pick<Prisma.TransactionClient, "fileUpload" | "imageJob">;
 // The deck logo is an image like slide art: same ownership, type, size and provenance checks.
@@ -43,6 +46,56 @@ export async function validatePresentationArt(ownerId: string, projectId: string
     }
   }
 }
+
+export interface ReleasedArt { slide: number; title: string; reason: string }
+
+/** Slide tanpa gambar memakai komposisi teks agar tidak ada ruang gambar yang kosong. */
+function withoutArt(slide: PresentationSlide): PresentationSlide {
+  const { art: _art, ...rest } = slide;
+  void _art;
+  const layout = IMAGE_LAYOUTS.has(slide.layout) ? (slide.body.length ? "bullets" : "quote") : slide.layout;
+  const adjustments = layout === slide.layout ? rest.adjustments?.filter((item) => item.target !== "art") : undefined;
+  delete rest.adjustments;
+  return { ...rest, layout, ...(adjustments?.length ? { adjustments } : {}) };
+}
+
+/**
+ * Hasil AI dengan id gambar yang salah tidak menggagalkan seluruh deck: gambar yang tidak ada, bukan milik pengguna,
+ * di luar daftar yang diizinkan, atau melewati batas dilepas dari slide itu saja. Aturannya sama dengan
+ * `validatePresentationArt`, yang tetap dijalankan sesudahnya sebagai gerbang terakhir.
+ */
+export async function releaseInvalidArt(ownerId: string, projectId: string, deck: Pick<PresentationDeck, "slides" | "design">, existing: PresentationDeck, db: ArtDatabase, allowed: ReadonlySet<string>) {
+  const existingIds = new Set(artIds(existing));
+  const verdicts = new Map<string, string | null>();
+  let count = 0, total = 0;
+  const check = async (id: string): Promise<string | null> => {
+    const known = verdicts.get(id);
+    if (known !== undefined) return known;
+    let reason: string | null = null;
+    const file = await db.fileUpload.findFirst({ where: { id, ownerId }, select: { mime: true, size: true } });
+    if (!file) reason = "gambar tidak ditemukan";
+    else if (file.mime !== "image/png" && file.mime !== "image/jpeg") reason = "bukan PNG atau JPEG";
+    else if (file.size < 1 || file.size > MAX_ART_BYTES) reason = "ukuran gambar melebihi 4 MB";
+    else if (!existingIds.has(id) && !allowed.has(id)
+      && !await db.imageJob.findFirst({ where: { ownerId, sessionId: projectId, status: "done", fileUploadId: id }, select: { id: true } })) reason = "gambar tidak ada di daftar gambar presentasi ini";
+    else if (count >= MAX_ART_ASSETS || total + file.size > MAX_TOTAL_ART_BYTES) reason = `batas ${MAX_ART_ASSETS} gambar atau 32 MB per presentasi tercapai`;
+    else { count += 1; total += file.size; }
+    verdicts.set(id, reason);
+    return reason;
+  };
+  const released: ReleasedArt[] = [];
+  let design = deck.design;
+  if (design?.logo && await check(design.logo)) { design = { ...design }; delete design.logo; }
+  const slides: PresentationSlide[] = [];
+  for (const [index, slide] of deck.slides.entries()) {
+    const reason = slide.art ? await check(slide.art.fileId) : null;
+    if (reason) released.push({ slide: index + 1, title: slide.title, reason });
+    slides.push(reason ? withoutArt(slide) : slide);
+  }
+  return { slides, design, released };
+}
+
+export const releasedArtNote = (released: readonly ReleasedArt[]) => released.map((item) => `slide ${item.slide} "${item.title}" (${item.reason})`).join("; ");
 
 export async function loadPresentationAssets(ownerId: string, deck: PresentationDeck) {
   await validatePresentationArt(ownerId, deck.id, deck, deck);

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
 import { deckSchema, slideSchema, type PresentationDeck, type PresentationSlide, type PresentationTheme } from "@/lib/presentation/model";
 import { assertRevision, enforceAiDeck, generateSchema, reviseSchema, chatTurnSchema, nextEnvelope, PresentationError, projectPayload, readEnvelope, planInputSchema, MAX_CHAT_CONTENT, MAX_CHAT_MESSAGES, MAX_CHAT_SLIDES, MAX_PRESENTATION_MATERIALS, type PresentationChatMessage, type PresentationEnvelope, type PresentationPlanInput, type RunOperation } from "./state";
-import { validatePresentationArt } from "./art";
+import { releasedArtNote, releaseInvalidArt, validatePresentationArt } from "./art";
 import { STYLE_EXAMPLES } from "@/lib/presentation/design";
 import { deckDesignSchema, type DeckDesign } from "@/lib/presentation/model";
 import { saveUpload } from "@/lib/storage/upload";
@@ -430,6 +430,11 @@ export async function appendDraftSlides(ownerId: string, projectId: string, runI
       const at = slides.findIndex((item) => item.id === slide.id);
       if (at >= 0) slides[at] = slide; else slides.push(slide);
     }
+    // Id gambar diperiksa saat slide ditulis, supaya AI bisa memperbaiki slide itu saja sebelum menyerahkan deck.
+    const incomingIds = new Set(additions.map((slide) => slide.id));
+    const checked = await releaseInvalidArt(ownerId, projectId, { slides, design: undefined }, state.deck, tx, attachedArt(state));
+    const released = checked.released.filter((item) => incomingIds.has(slides[item.slide - 1].id));
+    for (const item of released) slides[item.slide - 1] = checked.slides[item.slide - 1];
     if (slides.length > MAX_CHAT_SLIDES) return { error: `Deck maksimum ${MAX_CHAT_SLIDES} slide. Kurangi jumlah slide.` };
     const title = typeof input.title === "string" && input.title.trim() ? input.title.trim().slice(0, 120) : draft.title;
     const next: DeckDraft = { ...(title ? { title } : {}), slides };
@@ -437,7 +442,8 @@ export async function appendDraftSlides(ownerId: string, projectId: string, runI
       where: { id: runId, ownerId, kind: "presentasi", sessionId: projectId, lockToken: claimToken },
       data: { meta: { ...meta, draft: next } as Prisma.InputJsonValue },
     });
-    return { success: true, totalSlides: slides.length, urutan: slides.map((slide, i) => `${i + 1}. ${slide.title}`) };
+    return { success: true, totalSlides: slides.length, urutan: slides.map((slide, i) => `${i + 1}. ${slide.title}`),
+      ...(released.length ? { peringatanGambar: `Slide tersimpan tanpa gambar: ${releasedArtNote(released)}. Bila perlu gambar, kirim ulang slide itu saja (id sama) dengan fileId dari daftar 'Gambar dari dokumen' atau 'Gambar tersedia'.` } : {}) };
   });
 }
 
@@ -510,14 +516,19 @@ export async function commitPresentationRun(ownerId: string, projectId: string, 
     const logo = detectedLogo(state) ?? ownLogo ?? undefined;
     if (deck.design && !deck.design.logo && logo) deck = { ...deck, design: { ...deck.design, logo } };
     if (!deck.design) delete deck.design;
-    await validatePresentationArt(ownerId, projectId, deck, state.deck, tx, "generated", attachedArt(state, [ownLogo]));
+    // Satu id gambar yang salah hanya melepas gambar di slide itu; slide lain tetap tersimpan.
+    const allowed = attachedArt(state, [ownLogo]);
+    const { slides, design, released } = await releaseInvalidArt(ownerId, projectId, deck, state.deck, tx, allowed);
+    deck = { ...deck, slides, ...(design ? { design } : {}) };
+    await validatePresentationArt(ownerId, projectId, deck, state.deck, tx, "generated", allowed);
     const proposedRevision = state.revision + 1;
     await writeProject(tx, ownerId, { ...state, proposal: { runId, baseRevision: state.revision, deck } });
     await tx.agentRun.updateMany({
       where: { id: runId, ownerId, kind: "presentasi", sessionId: projectId },
       data: { meta: { ...meta, proposedRevision, baseRevision: state.revision } as Prisma.InputJsonValue },
     });
-    return { success: true, revision: proposedRevision, alreadyCommitted: false, staged: true };
+    return { success: true, revision: proposedRevision, alreadyCommitted: false, staged: true,
+      ...(released.length ? { gambarDilepas: `Deck tersimpan, tetapi gambar dilepas dari ${releasedArtNote(released)}. Sampaikan ke pengguna. Jangan menulis ulang slide lain.` } : {}) };
   });
 }
 
