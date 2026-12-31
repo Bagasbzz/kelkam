@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import * as intent from "../src/lib/report/report-intent.ts";
+import * as headings from "../src/lib/report/headings.ts";
 import * as figures from "../src/lib/report/figure-placeholders.ts";
 import * as verdictJson from "../src/lib/ai/verdict-json.ts";
 import type * as Report from "../src/lib/report/generate-report.ts";
@@ -22,7 +23,7 @@ function load<T>(relative: string, dependencies: Record<string, unknown>): T {
 const guard = { UNTRUSTED_DATA_NOTICE: "Untrusted data", promptInline: (value: string) => value };
 const report = load<typeof Report>("../src/lib/report/generate-report.ts", {
   "@/lib/report/report-intent": intent,
-  "@/lib/report/figure-placeholders": figures,
+  "@/lib/report/figure-placeholders": figures, "@/lib/report/headings": headings,
   "@/lib/ai/client": { assertAiConfigured: () => { throw new Error("paid dependency forbidden"); } },
   "@/lib/ai/guard": guard,
   "@/lib/errors": {},
@@ -103,7 +104,7 @@ test("chapter writing survives a gateway that rejects streaming and gives the pl
   const calls: Array<{ stream: boolean; timeout?: number; extra: boolean; maxTokens: unknown }> = [];
   const writer = load<typeof Report>("../src/lib/report/generate-report.ts", {
     "@/lib/report/report-intent": intent,
-    "@/lib/report/figure-placeholders": figures,
+    "@/lib/report/figure-placeholders": figures, "@/lib/report/headings": headings,
     "@/lib/ai/client": {
       AI_MODEL: "writer", AI_MODEL_FAST: "writer", AI_MODEL_REVIEW: "review-model",
       assertAiConfigured: () => undefined,

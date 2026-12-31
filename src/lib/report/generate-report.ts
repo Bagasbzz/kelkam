@@ -1,3 +1,4 @@
+import { normalizeChapterHeadings, renumberSections } from "@/lib/report/headings";
 import { aiClient, AI_MODEL, AI_MODEL_FAST, AI_MODEL_REVIEW, assertAiConfigured, stripDashes, stripThinking } from "@/lib/ai/client";
 import { UNTRUSTED_DATA_NOTICE, promptInline, stableNonce, wrapUntrusted } from "@/lib/ai/guard";
 import { isAbortLikeError } from "@/lib/errors";
@@ -1114,9 +1115,9 @@ ${useMatrix ? `13. MATRIKS PENELITIAN tersedia (matriksPenelitian). ${/tinjauan|
     emit("Isi bab terlalu pendek, memakai kerangka sementara");
     return { ...fallbackChapter(input, project), tokensUsed, model };
   }
+  // Tingkat heading ditetapkan kode: sub-bab yang ditulis sebagai ## akan terhitung sebagai bab baru di DOCX.
+  content = normalizeChapterHeadings(content, { title: section.title, subsection: !firstPart });
   if (firstPart && !/^##\s+/m.test(content)) content = `## ${section.title}\n\n${content}`;
-  // Bagian lanjutan tidak boleh membuka bab baru (model kadang mengulang heading ##).
-  if (!firstPart) content = content.replace(/^##\s+.*\n+/m, "");
 
   // Jaminan: placeholder gambar wajib selalu ada (model kadang lupa). Ditempel
   // di akhir bab agar exporter tetap menyisipkan gambarnya.
@@ -1298,7 +1299,7 @@ ${wrapUntrusted("Laporan dan referensi", auditData, { maxChars: 80_000, nonce: s
       response = await aiClient.chat.completions.create(request, { timeout: budget.timeoutMs, maxRetries: 0 });
     }
     const choice = response.choices[0];
-    let content = cleanChapterOutput(stripThinking(choice?.message.content));
+    let content = normalizeChapterHeadings(cleanChapterOutput(stripThinking(choice?.message.content)), { title: input.sectionTitle });
     const tokensUsed = response.usage?.total_tokens ?? 0;
     const originalWords = input.content.split(/\s+/).length;
     const words = content.split(/\s+/).length;
@@ -1451,6 +1452,8 @@ export function assembleReport(project: unknown, chapters: string[]) {
   let output = body;
   if (compact.intent.citations.bibliography && entries.length) output += `\n\n## Daftar Pustaka\n\n${entries.join("\n\n")}`;
   if (compact.intent.citations.inline && audit.notes.length) output += `\n\n${audit.notes.join("\n")}`;
+  // Nomor sub-bab mengikuti urutan bab; bagian tertentu yang diminta pengguna mempertahankan nomornya.
+  if (compact.intent.outputMode === "full_report" && !compact.intent.scope.requestedSections.length) output = renumberSections(output);
   return `${output.trim()}\n`;
 }
 

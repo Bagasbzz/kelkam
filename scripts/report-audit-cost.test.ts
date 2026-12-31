@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import * as intent from "../src/lib/report/report-intent.ts";
+import * as headings from "../src/lib/report/headings.ts";
 import * as figures from "../src/lib/report/figure-placeholders.ts";
 import * as guard from "../src/lib/ai/guard.ts";
 import * as verdictJson from "../src/lib/ai/verdict-json.ts";
@@ -34,7 +35,7 @@ const client = {
   assertAiConfigured: () => undefined, stripDashes: (value: string) => value, stripThinking: (value: string) => value || "",
 };
 const report = load<typeof Report>("../src/lib/report/generate-report.ts", {
-  "@/lib/report/report-intent": intent, "@/lib/report/figure-placeholders": figures,
+  "@/lib/report/report-intent": intent, "@/lib/report/figure-placeholders": figures, "@/lib/report/headings": headings,
   "@/lib/ai/client": client, "@/lib/ai/guard": guard, "@/lib/errors": { isAbortLikeError: () => false },
 });
 

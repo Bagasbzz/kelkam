@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { webcrypto } from "node:crypto";
 import ts from "typescript";
 import * as intent from "../src/lib/report/report-intent.ts";
+import * as headings from "../src/lib/report/headings.ts";
 import * as figures from "../src/lib/report/figure-placeholders.ts";
 import type * as Report from "../src/lib/report/generate-report.ts";
 import type * as Assistant from "../src/lib/server/laporan/assistant.ts";
@@ -18,6 +19,7 @@ vm.runInNewContext(compiled, {
   require(id: string) {
     if (id === "@/lib/report/report-intent") return intent;
     if (id === "@/lib/report/figure-placeholders") return figures;
+    if (id === "@/lib/report/headings") return headings;
     if (id === "@/lib/ai/client") return { assertAiConfigured: () => { throw new Error("Paid/configured dependency forbidden"); } };
     if (id === "@/lib/ai/guard") return { UNTRUSTED_DATA_NOTICE: "Untrusted data", promptInline: (value: string) => value };
     if (id === "@/lib/errors") return {};
@@ -150,7 +152,7 @@ function loadOffline<T>(relative: string, dependencies: Record<string, unknown>)
     loadProfileContext: async () => ({ profile: null, prompt: "" }),
     applyProfileDefaults: <B,>(brief: B) => brief,
   };
-  dependencies = { "@/lib/server/profile": offlineProfile, ...dependencies };
+  dependencies = { "@/lib/server/profile": offlineProfile, "@/lib/report/headings": headings, ...dependencies };
   const code = ts.transpileModule(readFileSync(new URL(relative, import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   vm.runInNewContext(code, {
     exports: output, process: { env: {} }, crypto: webcrypto,
@@ -171,7 +173,7 @@ test("report-job admission creates zero-step done citation artifact without paid
     "@/lib/uml/pipeline": {}, "@/lib/uml/render-svg": {}, "@/lib/uml/render-concept": {},
     "@/lib/server/image-jobs": { startImageJob: () => { throw new Error("paid image forbidden"); } },
     "@/lib/security/redact-secrets": { sanitizeForPersistence: (value: unknown) => value },
-    "@/lib/errors": { sanitizePublicErrorText: (text: string) => text }, "@/lib/report/figure-placeholders": figures, "@/lib/server/ai-budget": {}, "@/lib/server/maintenance": { maintenanceBlocks: async () => false },
+    "@/lib/errors": { sanitizePublicErrorText: (text: string) => text }, "@/lib/report/figure-placeholders": figures, "@/lib/report/headings": headings, "@/lib/server/ai-budget": {}, "@/lib/server/maintenance": { maintenanceBlocks: async () => false },
     "@/lib/report/final-review": { MAX_FIX_ROUNDS: 2 }, "@/lib/ai/client": { stripDashes: (text: string) => text },
   });
   const result = await jobs.startReportJob(project("citations_only", { diagrams: [{ title: "Stale", type: "flowchart" }], figures: [{ title: "Stale paid", prompt: "do not generate" }] }), "owner", "lengkap");

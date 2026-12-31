@@ -21,6 +21,7 @@
  * -----------------------------------------------------------------------------
  */
 
+import { NON_CHAPTER_RE, repairHeadingLevels } from "@/lib/report/headings";
 import {
   AlignmentType,
   BorderStyle,
@@ -405,8 +406,6 @@ function pngSize(data: Uint8Array): { width: number; height: number } {
   return width > 0 && height > 0 ? { width, height } : { width: 4, height: 3 };
 }
 
-/** Heading level-1 yang bukan bab bernomor (bagian depan/belakang). */
-const NON_CHAPTER_RE = /^(daftar pustaka|referensi|bibliograf|lampiran|abstrak|abstract|kata pengantar|ringkasan|daftar isi|daftar gambar|daftar tabel|halaman|lembar|glosarium|daftar singkatan|daftar istilah|pernyataan|persembahan|motto)/i;
 const BIBLIOGRAPHY_RE = /^(daftar pustaka|referensi|bibliograf)/i;
 /** Bagian belakang: tetap di bagian isi (nomor arab), bukan bagian depan. */
 const BACK_MATTER_RE = /^(daftar pustaka|referensi|bibliograf|lampiran|glosarium)/i;
@@ -453,7 +452,7 @@ export function buildDocxDocument(markdown: string, options: ExportOptions = {})
   const maxImageHeightPx = Math.round(mmToPx(paper.height - (profile.margin.top + profile.margin.bottom) * 10) * 0.72);
 
   let generatedListLevel: number | undefined;
-  const blocks = parseMarkdownToBlocks(markdown, [...Object.keys(options.images || {}), ...(options.figureTitles || [])])
+  const blocks = parseMarkdownToBlocks(chaptersEnabled ? repairHeadingLevels(markdown) : markdown, [...Object.keys(options.images || {}), ...(options.figureTitles || [])])
     .filter((block) => {
       if (!profile.includeToc) return true;
       if (block.type === "heading" && /^(daftar isi|daftar gambar|daftar tabel|table of contents)$/i.test(cleanHeading(block.text))) {

@@ -8,6 +8,7 @@
  * sehingga konteks tidak hilang meski percakapan panjang: setiap giliran AI
  * menerima STATE TERKINI (bukan hanya riwayat chat).
  */
+import { renumberSections } from "@/lib/report/headings";
 import type OpenAI from "openai";
 import { prisma } from "@/lib/db/prisma";
 import { toPublicAssistantMessage, toPublicErrorMessage } from "@/lib/errors";
@@ -547,7 +548,7 @@ const TOOL_DEFS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     type: "function",
     function: {
       name: "reviseSection",
-      description: "Tulis ulang satu bagian draft (berdasarkan judul heading) sesuai instruksi. Judul bab (##) mengganti seluruh bab beserta subbabnya; judul subbab (###, mis. '3.2 Perancangan') hanya mengganti subbab itu. Untuk perubahan kecil, pilih subbab agar bagian lain tidak ikut berubah. Penomoran bab/subbab di DOCX dibuat otomatis oleh ekspor dan sudah benar. Hanya saat stage=drafted.",
+      description: "Tulis ulang satu bagian draft (berdasarkan judul heading) sesuai instruksi. Judul bab (##) mengganti seluruh bab beserta subbabnya; judul subbab (###, mis. '3.2 Perancangan') hanya mengganti subbab itu. Untuk perubahan kecil, pilih subbab agar bagian lain tidak ikut berubah. Penomoran bab/subbab di DOCX dibuat otomatis oleh ekspor dan sudah benar; jangan menyuruh pengguna memperbaiki nomor secara manual. Hanya saat stage=drafted.",
       parameters: { type: "object", properties: { sectionTitle: { type: "string" }, instruction: { type: "string" } }, required: ["sectionTitle", "instruction"] },
     },
   },
@@ -930,7 +931,8 @@ async function runTool(state: SessionState, name: string, args: Record<string, u
       const lost = keepPlaceholders.filter((p) => !revised.includes(p));
       if (lost.length) revised = `${revised}\n\n${lost.join("\n\n")}`;
       const next = [...lines.slice(0, sec.start), revised, "", ...lines.slice(end)].join("\n");
-      state.draft = next;
+      const intent = normalizeReportIntent(state.brief.intent);
+      state.draft = intent.outputMode === "full_report" && !intent.scope.requestedSections.length ? renumberSections(next) : next;
       await persist(state);
       events.push(`Bagian "${sec.title}" direvisi`);
       return { ok: true, section: sec.title, preview: out.content.slice(0, 600), next: "Panggil exportDocx agar user menerima file terbaru." };
