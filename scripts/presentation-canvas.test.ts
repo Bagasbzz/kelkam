@@ -12,6 +12,7 @@ import * as layout from "../src/lib/presentation/layout";
 import * as model from "../src/lib/presentation/model";
 import * as presets from "../src/lib/presentation/presets";
 import * as design from "../src/lib/presentation/design";
+import * as splitSlides from "../src/lib/presentation/split-slides";
 import * as fonts from "../src/lib/presentation/fonts";
 import * as motion from "../src/lib/presentation/motion";
 import * as assets from "../src/lib/presentation/assets";
@@ -142,6 +143,7 @@ async function loadComponent(file: string, react: unknown, overrides: Props = {}
     "@/lib/presentation/model": model,
     "@/lib/presentation/presets": presets,
     "@/lib/presentation/design": design,
+    "@/lib/presentation/split-slides": splitSlides,
     "@/lib/presentation/fonts": fonts,
     "@/lib/presentation/assets": assets,
     "@/lib/presentation/document-figures": documentFigures,

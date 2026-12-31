@@ -5,7 +5,7 @@ import { KIT_TEMPLATES } from "../src/lib/presentation/kits.ts";
 import { sceneFor } from "../src/lib/presentation/design.ts";
 import { adjustSlideElement, boundsInGroup, groupBounds, type Bounds, type SlideElement, type SlideScene } from "../src/lib/presentation/layout.ts";
 import { captionAndPoints, layoutForArt, withoutArt } from "../src/lib/presentation/image-layout.ts";
-import { MIN_BODY_PT, splitCrowdedFigures } from "../src/lib/presentation/split-slides.ts";
+import { MIN_BODY_PT, splitCrowdedSlides } from "../src/lib/presentation/split-slides.ts";
 import { enforceAiDeck } from "../src/lib/server/presentasi/state.ts";
 import { deckSchema, type PresentationDeck, type PresentationSlide, type SlideEditTarget } from "../src/lib/presentation/model.ts";
 
@@ -168,7 +168,7 @@ test("penjelasan gambar yang terlalu panjang dipecah ke slide berikutnya tanpa k
   for (const template of KIT_TEMPLATES) {
     const crowded = figure([LONG, LONG, LONG]), short = figure(["Admin login.", "Sistem menyimpan data."]), locked = { ...figure([LONG, LONG, LONG]), locked: true };
     const deck = deckOf(template, [crowded, short, locked]);
-    const out = splitCrowdedFigures(deck, 20, () => false);
+    const out = splitCrowdedSlides(deck, 20, () => false);
     assert.equal(out.length, 4, template.id);
     assert.deepEqual(out[0].body, ["Gambar 3.2 Activity diagram login"]);
     assert.equal(out[0].art?.fileId, "gambar-1");
@@ -178,7 +178,7 @@ test("penjelasan gambar yang terlalu panjang dipecah ke slide berikutnya tanpa k
     assert.ok(deckSchema.safeParse({ ...deck, slides: out }).success);
     const scene = sceneFor({ ...deck, slides: out }, 1);
     for (const element of scene.elements) if (element.type === "text" && element.editKey?.startsWith("body")) assert.ok(element.fontSize >= MIN_BODY_PT, `${template.id}: ${element.fontSize} pt`);
-    assert.equal(splitCrowdedFigures(deck, 3, () => false).length, 3, "batas jumlah slide dipatuhi");
-    assert.equal(splitCrowdedFigures(deck, 20, () => true).length, 3, "slide yang tidak diubah dibiarkan");
+    assert.equal(splitCrowdedSlides(deck, 3, () => false).length, 3, "batas jumlah slide dipatuhi");
+    assert.equal(splitCrowdedSlides(deck, 20, () => true).length, 3, "slide yang tidak diubah dibiarkan");
   }
 });

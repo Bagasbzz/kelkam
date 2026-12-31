@@ -6,6 +6,7 @@ import { deckSchema, FONT_PAIRS, slideAnimation, THEMES } from "./model";
 import { SLIDE_HEIGHT, SLIDE_WIDTH, type ImageElement, type ShapeElement, type SlideElement, type TextElement } from "./layout";
 import { buildPlan, elementEffect, WORD_FADE_MS, WORD_GAP_MS, type BuildEffect } from "./motion";
 import { sceneFor } from "./design";
+import { splitForExport } from "./split-slides";
 import { isCatalogFont } from "./fonts";
 import { FONT_METRICS } from "./font-metrics";
 import { parseTtf, toEot } from "./ttf";
@@ -43,7 +44,9 @@ function imageDimensions(asset: PresentationAsset): { width: number; height: num
 
 /** Server-only entry point. Type, illustration and framing stay native/editable. */
 export async function exportDeckPptx(input: unknown, options: PresentationExportOptions = {}): Promise<Buffer> {
-  const deck = deckSchema.parse(input);
+  const saved = deckSchema.parse(input);
+  // Hanya salinan yang diunduh: isi yang tidak muat 14 pt dipecah ke slide berikutnya, presentasi tersimpan tidak berubah.
+  const deck = { ...saved, slides: splitForExport(saved) };
   const palette = THEMES[deck.theme];
   const fonts = deck.design ? FONT_PAIRS[deck.design.fonts] : { heading: palette.headingFont, body: palette.bodyFont };
   const scenes = deck.slides.map((_, index) => sceneFor(deck, index));
@@ -83,7 +86,7 @@ export async function exportDeckPptx(input: unknown, options: PresentationExport
         page.addText(textRuns(element), {
           x, y, w, h, objectName, fontFace: element.fontFace, fontSize: element.fontSize,
           color: element.color, bold: element.bold, align: element.align,
-          valign: "top", margin: 0, breakLine: false, paraSpaceAfter: 0,
+          valign: "top", margin: 0, breakLine: false, wrap: true, paraSpaceAfter: 0,
           // Font katalog: spasi baris tepat (poin) agar sama dengan pratinjau, terlepas dari metrik tinggi fontnya.
           ...(isCatalogFont(element.fontFace) ? { lineSpacing: Math.round(element.lineHeight * element.fontSize * 10) / 10 } : { lineSpacingMultiple: element.lineHeight }),
           ...(element.outline ? { outline: { color: element.outline.color, size: element.outline.width } } : {}),
@@ -239,19 +242,15 @@ function gradientXml(element: ShapeElement): string {
   return `<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="${element.fill}"><a:alpha val="${from}"/></a:srgbClr></a:gs><a:gs pos="100000"><a:srgbClr val="${element.gradient!.to}"><a:alpha val="${to}"/></a:srgbClr></a:gs></a:gsLst><a:lin ang="${Math.round(((element.gradient!.angle % 360) + 360) % 360 * 60000)}" scaled="0"/></a:gradFill>`;
 }
 
-/** Teks dengan judul dua warna dikirim sebagai run per kata; baris dipisah breakLine. */
-function textRuns(element: TextElement): string | { text: string; options: { color?: string; breakLine?: boolean } }[] {
-  if (!element.accent) return element.lines.join("\n");
-  const runs: { text: string; options: { color?: string; breakLine?: boolean } }[] = [];
-  let word = 0;
-  element.lines.forEach((line, i) => {
-    const words = line.split(" ");
-    words.forEach((value, k) => {
-      const color = word++ >= element.accent!.from ? element.accent!.color : element.color;
-      runs.push({ text: k < words.length - 1 ? `${value} ` : value, options: { color, ...(k === words.length - 1 && i < element.lines.length - 1 ? { breakLine: true } : {}) } });
-    });
-  });
-  return runs;
+/**
+ * Satu teks = satu paragraf; PowerPoint sendiri yang membungkus barisnya sehingga mudah diedit. Dulu tiap baris hasil
+ * pembungkusan menjadi paragraf terpisah. Judul dua warna dikirim sebagai dua run dalam paragraf yang sama.
+ */
+function textRuns(element: TextElement): string | { text: string; options: { color: string } }[] {
+  const words = element.text.split(/\s+/u).filter(Boolean);
+  if (!element.accent) return words.join(" ");
+  const head = words.slice(0, element.accent.from).join(" "), tail = words.slice(element.accent.from).join(" ");
+  return [...(head ? [{ text: tail ? `${head} ` : head, options: { color: element.color } }] : []), ...(tail ? [{ text: tail, options: { color: element.accent.color } }] : [])];
 }
 
 /**

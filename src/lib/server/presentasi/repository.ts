@@ -7,7 +7,7 @@ import { deckSchema, slideSchema, type PresentationDeck, type PresentationSlide,
 import { assertRevision, enforceAiDeck, generateSchema, reviseSchema, chatTurnSchema, nextEnvelope, PresentationError, projectPayload, readEnvelope, planInputSchema, MAX_CHAT_CONTENT, MAX_CHAT_MESSAGES, MAX_CHAT_SLIDES, MAX_PRESENTATION_MATERIALS, MAX_SOURCE_FIGURES, type PresentationChatMessage, type PresentationEnvelope, type PresentationPlanInput, type RunOperation } from "./state";
 import { declinesAiImages, type AiImagePreference } from "@/lib/presentation/ai-images";
 import { IMAGE_LAYOUTS, withoutArt } from "@/lib/presentation/image-layout";
-import { splitCrowdedFigures } from "@/lib/presentation/split-slides";
+import { splitCrowdedSlides } from "@/lib/presentation/split-slides";
 import { fitArtLayouts, releasedArtNote, releaseInvalidArt, validatePresentationArt } from "./art";
 import { STYLE_EXAMPLES } from "@/lib/presentation/design";
 import { deckDesignSchema, type DeckDesign } from "@/lib/presentation/model";
@@ -546,8 +546,8 @@ export async function commitPresentationRun(ownerId: string, projectId: string, 
     let plan = state.plan;
     if (operation.operation !== "revise") {
       const numbered = deck.slides;
-      const split = splitCrowdedFigures(deck, MAX_CHAT_SLIDES, (slide) => JSON.stringify(slide) === JSON.stringify(state.deck.slides.find((item) => item.id === slide.id)));
-      if (split.length !== numbered.length) {
+      const split = splitCrowdedSlides(deck, MAX_CHAT_SLIDES, (slide) => JSON.stringify(slide) === JSON.stringify(state.deck.slides.find((item) => item.id === slide.id)));
+      if (split.length !== numbered.length || split.some((slide, i) => slide !== numbered[i])) {
         deck = { ...deck, slides: split };
         // Usulan gambar memakai nomor slide; ikat ke id sebelum nomor bergeser karena slide dipecah.
         if (plan?.images) plan = { ...plan, images: plan.images.map((image) => image.jobId || !numbered[image.slide - 1] ? image : { ...image, slideId: numbered[image.slide - 1].id }) };

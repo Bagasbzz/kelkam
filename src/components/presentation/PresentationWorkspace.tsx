@@ -10,6 +10,7 @@ import { renderSlideSvg } from "@/lib/presentation/layout";
 import { SHOWS_ART, withoutArt } from "@/lib/presentation/image-layout";
 import { canRemove, removeObject, withoutEmptyBody } from "@/lib/presentation/edit-ops";
 import { sceneFor } from "@/lib/presentation/design";
+import { splitForExport } from "@/lib/presentation/split-slides";
 import { imageHref } from "@/lib/presentation/assets";
 import { documentFigures, figureDisplayCaption, figureSlideTitle, type DocumentFigure } from "@/lib/presentation/document-figures";
 import type { AiImagePreference } from "@/lib/presentation/ai-images";
@@ -355,7 +356,8 @@ function DeckEditor({ initial, onClose }: { initial: Project; onClose: () => voi
     if (!response.ok) { const result = await response.json().catch(() => null); throw new Error(result?.error || "Ekspor gagal."); }
     const url = URL.createObjectURL(await response.blob()); const link = document.createElement("a"); link.href = url;
     link.download = `${saved.deck.title.replace(/[^\p{L}\p{N} _-]/gu, "").slice(0, 80) || "presentasi"}.pptx`; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setNotice("PPTX diunduh. Jalankan Slide Show untuk memeriksa animasi dan hasil akhir.");
+    const added = splitForExport(saved.deck).length - saved.deck.slides.length;
+    setNotice(`${added ? `PPTX diunduh. Isi yang tidak muat dengan huruf 14 pt dipindahkan ke ${added} slide tambahan di file.` : "PPTX diunduh."} Jalankan Slide Show untuk memeriksa animasi dan hasil akhir.`);
   }
   async function uploadImage(file: File) {
     if (disabled) return;

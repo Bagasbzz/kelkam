@@ -507,7 +507,7 @@ export function layoutDesignedSlide(slide: PresentationSlide, design: DeckDesign
   ensureLegible(elements, t.background);
   for (const element of elements) {
     if (element.type === "text" && element.editKey && element.fontSize < 14 && (textSizes.get(element) ?? 0) >= 18 && !issues.some((issue) => issue.code === "small-text")) {
-      issues.push({ slideId: slide.id, code: "small-text", severity: "warning", message: "Teks diperkecil agar muat. Ringkas isi atau perbesar kotaknya agar nyaman dibaca." });
+      issues.push({ slideId: slide.id, code: "small-text", severity: "warning", message: "Teks diperkecil agar muat. Ringkas isi atau perbesar kotaknya; isi di bawah 14 pt dipindahkan ke slide tambahan saat diunduh." });
     }
   }
   return { width: W, height: H, background: t.background, elements, issues };

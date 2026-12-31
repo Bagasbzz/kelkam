@@ -221,6 +221,29 @@ interface KitSpec {
 }
 
 const info = (c: KitCtx) => c.slide.body.slice(1, 4);
+/** Ukuran huruf isi terkecil. Isi yang tidak muat dengan ukuran ini dipecah ke slide lain (split-slides.ts). */
+export const MIN_BODY_PT = 14;
+type BodyOptions = Partial<Pick<TextElement, "color" | "align" | "fontFace">> & { bold?: boolean | "first" };
+interface Flow { x: number; y: number; w: number; bottom: number; step?: number }
+
+/** Tinggi tiap isi pada ukuran huruf terbesar yang membuat semuanya muat, paling kecil 14 pt selama ruangnya cukup. */
+function measureFlow(c: KitCtx, items: readonly number[], w: number, room: number, size: number, step = 0, options: BodyOptions = {}) {
+  const font = options.fontFace ?? c.t.body;
+  const at = (s: number) => items.map((i) => Math.max(step, wrapText(noDash(c.slide.body[i]), w, s, font, !!options.bold).length * s / 72 * 1.25 * fontLeading(font) + 0.05));
+  let s = size, heights = at(s);
+  while (s > 9 && heights.reduce((sum, h) => sum + h, 0) > room + 0.001) heights = at(--s);
+  return { size: s, heights, total: heights.reduce((sum, h) => sum + h, 0) };
+}
+/** Isi bersusun ke bawah, tinggi tiap baris mengikuti teksnya (baris bertinggi tetap dulu mengecilkan huruf sampai 9 pt). */
+function flowBody(c: KitCtx, items: readonly number[], at: Flow, size: number, options: BodyOptions = {}) {
+  const shown = items.filter((i) => c.slide.body[i]);
+  const { size: s, heights } = measureFlow(c, shown, at.w, at.bottom - at.y, size, at.step, options);
+  let y = at.y;
+  shown.forEach((i, n) => { c.body(i, { x: at.x, y, w: at.w, h: heights[n] }, s, { ...options, bold: options.bold === "first" ? n === 0 : options.bold }); y += heights[n]; });
+  return y;
+}
+const rest = (c: KitCtx) => info(c).map((_, i) => i + 1);
+const everything = (c: KitCtx) => c.slide.body.map((_, i) => i);
 /** Logo kampus (design.logo, mis. dari halaman Profil) di sampul/penutup; posisi ditentukan tiap kit. */
 const coverLogo = (c: KitCtx, b: Bounds) => {
   if (c.design.logo) c.els.push({ type: "image", fileId: c.design.logo, role: "cutout", alt: "Logo", ...b, crop: "contain" });
@@ -298,15 +321,15 @@ const denim: KitSpec = {
     c.eyebrow({ x: box.x, y: box.y - 0.55, w: box.w, h: 0.5 }, 20, { align: "center", color: t.primary });
     const title = c.title(box, closing ? 72 : 66, { color: t.deep, align: "center", upper: true });
     const bottom = title ? title.y + c.linesHeight(title) + 0.25 : box.y + box.h;
-    c.body(0, { x: box.x, y: bottom, w: box.w, h: 0.7 }, 22, { color: t.primary, align: "center", bold: true });
-    info(c).forEach((_, i) => c.body(i + 1, { x: box.x + 1, y: bottom + 0.75 + i * 0.36, w: box.w - 2, h: 0.36 }, 14, { align: "center", color: t.text }));
+    const lead = flowBody(c, [0], { x: box.x, y: bottom, w: box.w, bottom: bottom + 1.0, step: 0.7 }, 22, { color: t.primary, align: "center", bold: true });
+    flowBody(c, rest(c), { x: box.x + 1, y: lead + 0.05, w: box.w - 2, bottom: H - 0.3, step: 0.36 }, 14, { align: "center", color: t.text });
   },
   section(c) {
     const { t } = c;
     c.texture("denim", { x: -0.3, y: -0.3, w: 6.6, h: H + 0.6 }, { dark: mix(t.primary, "000000", 0.45), light: mix(t.primary, "FFFFFF", 0.35) }, { mask: S.zigzagRect(6.6, H + 0.6, 0.45, { right: true }) });
     c.text(c.slide.eyebrow || String(c.index + 1).padStart(2, "0"), { x: 0.9, y: 1.3, w: 4.8, h: 1.6 }, 96, { editKey: "eyebrow", fontFace: t.heading, bold: t.headingBold, color: "FFFFFF", outline: { color: t.deep, width: 1.5 } });
     c.title({ x: 0.9, y: 3.1, w: 4.9, h: 2.4 }, 44, { color: "FFFFFF", outline: { color: t.deep, width: 1.25 }, upper: true });
-    c.body(0, { x: 7.0, y: 3.0, w: 5.2, h: 2.0 }, 22, { color: t.text });
+    flowBody(c, everything(c), { x: 7.0, y: 3.0, w: 5.2, bottom: 5.2 }, 22, { color: t.text });
   },
   marker(c, x, y, i) { c.poly(x, y, 0.3, 0.3, i % 2 ? c.t.soft : c.t.primary, S.star(5, 0.55)); },
 };
@@ -381,8 +404,8 @@ const kliping: KitSpec = {
       c.behind(title, ...tiles);
     }
     const bottom = title ? title.y + c.linesHeight(title) + 0.35 : 4.6;
-    c.body(0, { x: 2, y: bottom, w: W - 4, h: 0.6 }, 24, { color: t.deep, align: "center", bold: true });
-    info(c).forEach((_, i) => c.body(i + 1, { x: 3, y: bottom + 0.7 + i * 0.36, w: W - 6, h: 0.36 }, 14, { align: "center", color: t.deep }));
+    const lead = flowBody(c, [0], { x: 2, y: bottom, w: W - 4, bottom: bottom + 0.9, step: 0.6 }, 24, { color: t.deep, align: "center", bold: true });
+    flowBody(c, rest(c), { x: 3, y: lead + 0.1, w: W - 6, bottom: H - 0.55, step: 0.36 }, 14, { align: "center", color: t.deep });
   },
   section(c) {
     const { t } = c;
@@ -390,7 +413,7 @@ const kliping: KitSpec = {
     c.shape("ellipse", W / 2 - 1.05, 1.15, 2.1, 2.1, "FBF4EC", { lineColor: mix(t.primary, "FFFFFF", 0.4), lineWidth: 1.2 });
     c.text(n, { x: W / 2 - 1.05, y: 1.5, w: 2.1, h: 1.4 }, 72, { editKey: "eyebrow", fontFace: t.heading, bold: t.headingBold, color: t.deep, align: "center", lineHeight: 1 });
     c.title({ x: 1.6, y: 3.55, w: W - 3.2, h: 1.6 }, 50, { color: t.deep, align: "center", shadow: { color: "FBF4EC", dx: 0.04, dy: 0.05 } });
-    c.body(0, { x: 2.5, y: 5.25, w: W - 5, h: 1.0 }, 20, { color: t.deep, align: "center" });
+    flowBody(c, everything(c), { x: 2.5, y: 5.25, w: W - 5, bottom: 6.8 }, 20, { color: t.deep, align: "center" });
   },
   marker(c, x, y) { c.poly(x - 0.02, y - 0.02, 0.36, 0.36, "FFFFFF", S.sparkle()); },
 };
@@ -445,8 +468,8 @@ const vintage: KitSpec = {
     c.eyebrow({ x: card.x + 0.6, y: card.y + 0.55, w: card.w - 1.2, h: 0.5 }, 20, { color: t.primary, align: "center" });
     const title = c.title({ x: card.x + 0.45, y: card.y + (c.slide.eyebrow ? 1.1 : 0.8), w: card.w - 0.9, h: closing ? 2.6 : 2.7 }, closing ? 66 : 58, { color: t.text, align: "center" });
     const bottom = title ? title.y + c.linesHeight(title) + 0.2 : card.y + 3.6;
-    c.body(0, { x: card.x + 0.6, y: bottom, w: card.w - 1.2, h: 0.6 }, 18, { color: t.primary, align: "center", bold: true });
-    info(c).forEach((_, i) => c.body(i + 1, { x: 0.9, y: 6.2 + i * 0.32, w: 7.6, h: 0.32 }, 13, { color: "FFFFFF", align: "center", bold: i === 0 }));
+    flowBody(c, [0], { x: card.x + 0.6, y: bottom, w: card.w - 1.2, bottom: Math.max(bottom + 0.3, card.y + card.h - 0.1) }, 18, { color: t.primary, align: "center", bold: true });
+    flowBody(c, rest(c), { x: 0.9, y: 6.1, w: 7.6, bottom: H - 0.1, step: 0.32 }, 14, { color: "FFFFFF", align: "center", bold: "first" });
   },
   section(c) {
     const { t } = c;
@@ -454,7 +477,7 @@ const vintage: KitSpec = {
     c.texture("kertas-tua", card, { dark: mix(t.text, "FFFFFF", 0.55), light: t.surface }, { mask: S.stampRect(card.w, card.h, 0.13) });
     c.text(c.slide.eyebrow || String(c.index + 1).padStart(2, "0"), { x: card.x + 0.6, y: card.y + 0.5, w: 3, h: 1.3 }, 72, { editKey: "eyebrow", fontFace: t.heading, bold: t.headingBold, color: t.accent, outline: { color: t.text, width: 1.5 } });
     c.title({ x: card.x + 0.6, y: card.y + 1.9, w: card.w - 1.2, h: 1.8 }, 44, { color: t.text });
-    c.body(0, { x: card.x + 0.6, y: card.y + 3.7, w: card.w - 1.2, h: 0.9 }, 18, { color: t.text });
+    flowBody(c, everything(c), { x: card.x + 0.6, y: card.y + 3.4, w: card.w - 1.2, bottom: card.y + card.h - 0.2 }, 18, { color: t.text });
     c.photo({ x: 8.6, y: 1.7, w: 3.9, h: 3.9 }, "ellipse", { rim: "F4EBDD", rimWidth: 0.12 });
   },
   marker(c, x, y) { c.poly(x, y, 0.3, 0.3, c.t.accent, S.sparkle()); },
@@ -503,15 +526,15 @@ const korporat: KitSpec = {
     c.eyebrow({ x: 0.85, y: 1.45, w: 5.3, h: 0.45 }, 16, { color: t.text, fontFace: t.body, bold: true });
     const title = c.title({ x: 0.85, y: 1.9, w: 5.4, h: closing ? 2.6 : 3.1 }, closing ? 66 : 54, { color: t.text, accent: t.accentText, upper: true });
     const bottom = title ? title.y + c.linesHeight(title) + 0.3 : 5;
-    c.body(0, { x: 0.85, y: bottom, w: 5.2, h: 0.75 }, 16, { color: t.text });
-    info(c).forEach((_, i) => c.body(i + 1, { x: 0.85, y: Math.min(bottom + 0.85 + i * 0.32, H - 0.7), w: 5.2, h: 0.32 }, 12, { color: t.text, bold: i === 0 }));
+    const lead = flowBody(c, [0], { x: 0.85, y: bottom, w: 5.2, bottom: Math.min(bottom + 1.5, H - 0.4), step: 0.6 }, 16, { color: t.text });
+    flowBody(c, rest(c), { x: 0.85, y: lead + 0.1, w: 5.2, bottom: H - 0.3, step: 0.32 }, 14, { color: t.text, bold: "first" });
   },
   section(c) {
     const { t } = c;
     c.poly(-0.6, 0.9, 5.6, 5.7, t.accent, S.roundRect(5.6, 5.7, [0, 2.8, 0, 0]));
     c.text(c.slide.eyebrow || String(c.index + 1).padStart(2, "0"), { x: 0.85, y: 2.2, w: 3.8, h: 2.0 }, 120, { editKey: "eyebrow", fontFace: t.heading, bold: t.headingBold, color: t.bg, lineHeight: 1 });
     c.title({ x: 5.8, y: 2.3, w: 6.6, h: 2.2 }, 48, { color: t.text, accent: t.accentText, upper: true });
-    c.body(0, { x: 5.8, y: 4.6, w: 6.4, h: 1.2 }, 18, { color: t.text });
+    flowBody(c, everything(c), { x: 5.8, y: 4.6, w: 6.4, bottom: 6.8 }, 18, { color: t.text });
   },
   marker(c, x, y) { c.shape("ellipse", x + 0.03, y + 0.05, 0.22, 0.22, c.t.accent); },
 };
@@ -564,13 +587,14 @@ const seminar: KitSpec = {
     if (c.design.logo) c.els.push({ type: "image", fileId: c.design.logo, role: "cutout", alt: "Logo", x: 0.85, y: 0.35, w: 0.6, h: 0.6, crop: "contain" });
     if (c.design.institution) c.text(c.design.institution.toUpperCase(), { x: c.design.logo ? 1.55 : 0.85, y: 0.48, w: 5, h: 0.4 }, 14, { fontFace: t.heading, bold: true, color: t.text });
     c.eyebrow({ x: 3.3, y: 1.7, w: 7.2, h: 0.5 }, 24, { align: "right", color: t.text });
-    c.title({ x: 1.6, y: 2.3, w: 8.9, h: 2.6 }, closing ? 64 : 58, { color: t.text, align: "right", upper: true, spacing: 4 });
-    c.body(0, { x: 3.0, y: 4.5, w: 7.5, h: 0.5 }, 16, { color: t.text, align: "right" });
+    c.title({ x: 1.6, y: 2.3, w: 8.9, h: 2.1 }, closing ? 64 : 58, { color: t.text, align: "right", upper: true, spacing: 4 });
+    flowBody(c, [0], { x: 3.0, y: 4.42, w: 7.5, bottom: 5.22 }, 16, { color: t.text, align: "right" });
     const rows = info(c);
     if (rows.length) {
-      const bh = rows.length * 0.36 + 0.5;
-      c.poly(-0.4, H - bh - 0.5, 6.4, bh, t.primary, S.roundRect(6.4, bh, [0, bh / 2, bh / 2, 0]));
-      rows.forEach((_, i) => c.body(i + 1, { x: 0.85, y: H - bh - 0.25 + i * 0.36, w: 5, h: 0.36 }, 14, { color: t.onPrimary, bold: i === 0 }));
+      const measured = measureFlow(c, rest(c), 5, 2.1, 14, 0.36, { bold: true });
+      const bh = measured.total + 0.5;
+      c.poly(-0.4, H - bh - 0.5, 6.4, bh, t.primary, S.roundRect(6.4, bh, [0, Math.min(bh / 2, 0.75), Math.min(bh / 2, 0.75), 0]));
+      flowBody(c, rest(c), { x: 0.85, y: H - bh - 0.25, w: 5, bottom: H - bh - 0.25 + measured.total, step: 0.36 }, measured.size, { color: t.onPrimary, bold: "first" });
     }
   },
   section(c) {
@@ -580,7 +604,7 @@ const seminar: KitSpec = {
     c.poly(W - 0.3, H / 2 - 0.9, 0.55, 1.8, t.surface, S.roundRect(0.55, 1.8, 0.27));
     c.text(c.slide.eyebrow || String(c.index + 1).padStart(2, "0"), { x: 1.4, y: 1.6, w: 3, h: 1.1 }, 54, { editKey: "eyebrow", fontFace: t.heading, bold: true, color: t.surface });
     c.title({ x: 1.4, y: 2.8, w: W - 2.8, h: 2.0 }, 50, { color: t.onPrimary, upper: true, spacing: 3 });
-    c.body(0, { x: 1.4, y: 4.9, w: 8, h: 1.0 }, 18, { color: t.onPrimary });
+    flowBody(c, everything(c), { x: 1.4, y: 4.9, w: 8, bottom: 6.9 }, 18, { color: t.onPrimary });
   },
   marker(c, x, y) { c.shape("rect", x + 0.04, y + 0.06, 0.2, 0.2, c.t.primary); },
 };
@@ -627,19 +651,22 @@ const penelitian: KitSpec = {
     c.eyebrow({ x: 0.9, y: 1.3, w: 8, h: 0.45 }, 16, { color: t.text, fontFace: t.body, bold: true });
     const title = c.title({ x: 0.9, y: 1.8, w: 9.5, h: closing ? 2.4 : 2.8 }, closing ? 70 : 64, { color: t.primary, upper: true });
     const bottom = title ? title.y + c.linesHeight(title) + 0.25 : 4.6;
-    c.body(0, { x: 0.9, y: bottom, w: 9, h: 0.7 }, 18, { color: t.text, bold: true });
+    flowBody(c, [0], { x: 0.9, y: bottom, w: 9, bottom: Math.max(bottom + 0.3, H - 1.75) }, 18, { color: t.text, bold: true });
     const rows = info(c);
     if (rows.length) {
-      c.shape("polygon", 0.6, H - 1.55, 6.2, 0.62, t.primary, { points: S.roundRect(6.2, 0.62, 0.31), gradient: { to: t.gradientTo, angle: 0 } });
-      c.body(1, { x: 0.95, y: H - 1.43, w: 5.6, h: 0.38 }, 15, { color: "FFFFFF", bold: true });
-      rows.slice(1).forEach((_, i) => c.body(i + 2, { x: 7.1, y: H - 1.5 + i * 0.32, w: 4.5, h: 0.32 }, 12, { color: t.text }));
+      const first = measureFlow(c, [1], 5.6, 0.9, 15, 0.38, { bold: true }), others = measureFlow(c, rest(c).slice(1), 4.9, 1.6, 14, 0.32);
+      const ph = first.total + 0.24, py = H - 0.93 - ph;
+      c.shape("polygon", 0.6, py, 6.2, ph, t.primary, { points: S.roundRect(6.2, ph, 0.31), gradient: { to: t.gradientTo, angle: 0 } });
+      flowBody(c, [1], { x: 0.95, y: py + 0.12, w: 5.6, bottom: py + 0.12 + first.total, step: 0.38 }, first.size, { color: t.onGradient, bold: true });
+      const oy = Math.min(H - 1.5, H - 0.7 - others.total);
+      flowBody(c, rest(c).slice(1), { x: 7.1, y: oy, w: 4.9, bottom: oy + others.total, step: 0.32 }, others.size, { color: t.text });
     }
   },
   section(c) {
     const { t } = c;
     c.text(c.slide.eyebrow || String(c.index + 1).padStart(2, "0"), { x: 0.9, y: 1.3, w: 4, h: 1.6 }, 96, { editKey: "eyebrow", fontFace: t.heading, bold: t.headingBold, color: mix(t.primary, t.bg, 0.6) });
     c.title({ x: 0.9, y: 2.9, w: 8, h: 2 }, 54, { color: t.primary, upper: true });
-    c.body(0, { x: 0.9, y: 4.95, w: 8, h: 1 }, 18, { color: t.text });
+    flowBody(c, everything(c), { x: 0.9, y: 4.95, w: 8, bottom: 6.65 }, 18, { color: t.text });
   },
   marker(c, x, y) { c.shape("polygon", x, y + 0.04, 0.3, 0.22, c.t.primary, { points: S.roundRect(0.3, 0.22, 0.11), gradient: { to: c.t.gradientTo, angle: 0 } }); },
 };
@@ -696,15 +723,15 @@ const geometris: KitSpec = {
     const y = title ? title.y + c.linesHeight(title) + 0.25 : 4.6;
     c.line(W / 2 - 3.0, y + 0.08, 2.3, 0, t.primary, 1.8); c.line(W / 2 + 0.7, y + 0.08, 2.3, 0, t.primary, 1.8);
     for (let i = 0; i < 3; i++) c.shape("ellipse", W / 2 - 0.4 + i * 0.28, y - 0.04, 0.22, 0.22, mix(t.primary, t.bg, 0.35));
-    c.body(0, { x: 2.5, y: y + 0.4, w: W - 5, h: 0.6 }, 22, { color: t.primary, align: "center", bold: true });
-    info(c).forEach((_, i) => c.body(i + 1, { x: 3, y: y + 1.05 + i * 0.34, w: W - 6, h: 0.34 }, 15, { color: t.text, align: "center" }));
+    const lead = flowBody(c, [0], { x: 2.5, y: y + 0.4, w: W - 5, bottom: y + 1.3, step: 0.6 }, 22, { color: t.primary, align: "center", bold: true });
+    flowBody(c, rest(c), { x: 3, y: lead + 0.05, w: W - 6, bottom: H - 0.3, step: 0.34 }, 15, { color: t.text, align: "center" });
   },
   section(c) {
     const { t } = c;
     c.rotatedPoly(-1.5, 0.6, 6.2, 6.2, 45, S.roundRect(6.2, 6.2, 1.0), t.primary);
     c.text(c.slide.eyebrow || String(c.index + 1).padStart(2, "0"), { x: 0.6, y: 2.8, w: 3.6, h: 1.6 }, 90, { editKey: "eyebrow", fontFace: t.heading, bold: t.headingBold, color: t.onPrimary, align: "center", lineHeight: 1 });
     c.title({ x: 6.2, y: 2.4, w: 6.2, h: 2.0 }, 48, { color: t.primary, accent: mix(t.accent, t.primary, 0.35) });
-    c.body(0, { x: 6.2, y: 4.5, w: 6, h: 1.2 }, 18, { color: t.text });
+    flowBody(c, everything(c), { x: 6.2, y: 4.5, w: 6, bottom: 6.8 }, 18, { color: t.text });
   },
   marker(c, x, y) { c.rotatedPoly(x, y, 0.24, 0.24, 45, S.roundRect(0.24, 0.24, 0.05), c.t.primary); },
 };
@@ -747,15 +774,15 @@ const catair: KitSpec = {
     c.eyebrow({ x: 2, y: 1.5, w: W - 4, h: 0.6 }, 26, { align: "center", color: "FFFFFF" });
     const title = c.title({ x: 1.2, y: 2.0, w: W - 2.4, h: 2.6 }, closing ? 92 : 88, { color: "FFFFFF", align: "center", outline: { color: ink, width: 2 }, shadow: { color: ink, dx: 0.04, dy: 0.05 } });
     const y = title ? title.y + c.linesHeight(title) + 0.2 : 4.6;
-    c.body(0, { x: 2, y, w: W - 4, h: 0.7 }, 28, { color: "FFFFFF", align: "center", bold: true, fontFace: t.heading });
-    info(c).forEach((_, i) => c.body(i + 1, { x: 3, y: y + 0.8 + i * 0.34, w: W - 6, h: 0.34 }, 15, { color: "FFFFFF", align: "center", bold: true }));
+    const lead = flowBody(c, [0], { x: 2, y, w: W - 4, bottom: y + 1.0, step: 0.7 }, 28, { color: "FFFFFF", align: "center", bold: true, fontFace: t.heading });
+    flowBody(c, rest(c), { x: 3, y: lead + 0.1, w: W - 6, bottom: H - 0.3, step: 0.34 }, 15, { color: "FFFFFF", align: "center", bold: true });
   },
   section(c) {
     const { t } = c;
     const ink = mix(t.primary, "000000", 0.35);
     c.text(c.slide.eyebrow || String(c.index + 1).padStart(2, "0"), { x: 1, y: 1.4, w: W - 2, h: 1.6 }, 96, { editKey: "eyebrow", fontFace: t.heading, bold: t.headingBold, color: "FFFFFF", align: "center", outline: { color: ink, width: 2 }, lineHeight: 1 });
     c.title({ x: 1.5, y: 3.1, w: W - 3, h: 1.8 }, 64, { color: "FFFFFF", align: "center", outline: { color: ink, width: 2 } });
-    c.body(0, { x: 2.5, y: 5.0, w: W - 5, h: 1 }, 20, { color: ink, align: "center", bold: true });
+    flowBody(c, everything(c), { x: 2.5, y: 5.0, w: W - 5, bottom: 6.9 }, 20, { color: ink, align: "center", bold: true });
   },
   marker(c, x, y) { c.poly(x, y, 0.3, 0.3, c.t.primary, S.star(5, 0.5)); },
 };
@@ -901,13 +928,17 @@ export function layoutKitSlide(slide: PresentationSlide, design: DeckDesign, ind
     case "agenda": {
       const top = heading();
       const count = Math.max(slide.body.length, 1);
-      const gap = 0.22, rowH = Math.min(1.05, (area.y + area.h - top - gap * (count - 1)) / count);
+      const textW = cardInner(c, kit, area.w - 1.2, "plain").w - 1.0;
+      const tallest = Math.max(0, ...everything(c).map((i) => measureFlow(c, [i], textW, 50, 16).total));
+      const gap = 0.22, rowH = Math.min(Math.max(1.05, tallest + 0.25), (area.y + area.h - top - gap * (count - 1)) / count);
+      const { size: rowSize } = everything(c).map((i) => measureFlow(c, [i], textW, rowH - 0.12, 20)).reduce((a, b) => (b.size < a.size ? b : a), { size: 20 });
       slide.body.forEach((_, i) => {
         const b = { x: area.x + 0.6, y: top + i * (rowH + gap), w: area.w - 1.2, h: rowH };
         c.tag(bodyTag(i), () => {
           const style = kit.card(c, b, i, "plain");
           c.text(String(i + 1).padStart(2, "0"), { x: style.inner.x, y: b.y + (rowH - 0.5) / 2, w: 0.9, h: 0.55 }, 26, { fontFace: t.heading, bold: t.headingBold, color: style.label, lineHeight: 1 });
-          c.body(i, { x: style.inner.x + 1.0, y: b.y + (rowH - 0.5) / 2, w: style.inner.w - 1.0, h: Math.max(0.5, rowH - 0.2) }, 20, { color: style.text });
+          const { total } = measureFlow(c, [i], textW, 50, rowSize);
+          c.body(i, { x: style.inner.x + 1.0, y: b.y + (rowH - total) / 2, w: textW, h: total }, rowSize, { color: style.text });
         });
       });
       break;
@@ -949,7 +980,7 @@ export function layoutKitSlide(slide: PresentationSlide, design: DeckDesign, ind
       const top = heading();
       const count = Math.max(slide.body.length, 1);
       const gap = 0.35, cw = (area.w - gap * (count - 1)) / count, ch = area.y + area.h - top;
-      const need = Math.max(...slide.body.map((_, i) => contentHeight(c, i, cw - 0.6, { label: 0.1, text: 18 }))) + 2.0;
+      const need = Math.max(...slide.body.map((_, i) => contentHeight(c, i, cw - 0.6, { label: 0.1, text: 18 }))) + Math.max(2.0, 3 - cardInner(c, kit, cw, "plain").h + 1.45);
       const h = Math.min(ch, Math.max(need, Math.min(ch, 2.6)));
       const y0 = top + Math.max(0, (ch - h) * 0.35);
       slide.body.forEach((value, i) => {
@@ -986,7 +1017,7 @@ export function layoutKitSlide(slide: PresentationSlide, design: DeckDesign, ind
       c.tag("title", () => c.text("“", { x: b.x - 0.2, y: b.y - 0.7, w: 1.4, h: 1.6 }, 130, { fontFace: t.heading, bold: true, color: t.accentText, lineHeight: 1 }));
       const quote = c.title({ x: b.x + 0.4, y: b.y + 0.4, w: b.w - 0.4, h: b.h - 0.6 }, 40, { color: t.text, align: "center" });
       const after = quote ? quote.y + c.linesHeight(quote) + 0.35 : b.y + b.h;
-      c.body(0, { x: b.x, y: after, w: b.w, h: 0.5 }, 16, { color: t.muted, bold: true, align: "center" });
+      flowBody(c, everything(c), { x: b.x, y: after, w: b.w, bottom: Math.max(after + 0.3, area.y + area.h) }, 16, { color: t.muted, bold: "first", align: "center" });
       break;
     }
     case "photo": {
@@ -1062,7 +1093,7 @@ export function layoutKitSlide(slide: PresentationSlide, design: DeckDesign, ind
   ensureLegible(c.els, t.bg);
   for (const element of c.els) {
     if (element.type === "text" && element.editKey && element.fontSize < 14 && (c.sizes.get(element) ?? 0) >= 18 && !issues.some((issue) => issue.code === "small-text")) {
-      issues.push({ slideId: slide.id, code: "small-text", severity: "warning", message: "Teks diperkecil agar muat. Ringkas isi atau perbesar kotaknya agar nyaman dibaca." });
+      issues.push({ slideId: slide.id, code: "small-text", severity: "warning", message: "Teks diperkecil agar muat. Ringkas isi atau perbesar kotaknya; isi di bawah 14 pt dipindahkan ke slide tambahan saat diunduh." });
     }
   }
   return { width: W, height: H, background: t.bg, elements: c.els, issues };

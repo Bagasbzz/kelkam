@@ -441,7 +441,7 @@ export function layoutSlide(input: PresentationSlide, theme: PresentationTheme, 
   ensureLegible(elements, palette.background);
   for (const element of elements) {
     if (element.type === "text" && element.fontSize < 16 && textSizes.get(element)! >= 18 && !issues.some((issue) => issue.code === "small-text")) {
-      issues.push({ slideId: slide.id, code: "small-text", severity: "warning", message: "Teks diperkecil untuk menjaga batas slide. Ringkas isi atau perbesar elemen agar nyaman dibaca saat presentasi." });
+      issues.push({ slideId: slide.id, code: "small-text", severity: "warning", message: "Teks diperkecil untuk menjaga batas slide. Ringkas isi atau perbesar kotaknya; isi di bawah 14 pt dipindahkan ke slide tambahan saat diunduh." });
     }
   }
   return { width: SLIDE_WIDTH, height: SLIDE_HEIGHT, background: palette.background, elements, issues };
