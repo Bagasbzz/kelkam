@@ -88,6 +88,8 @@ Terakhir diperbarui: 2026-12-31
 | K32 | Aturan cetak diagram | **Dikunci** sesuai contoh `contoh-diagram-baru.docx` (bagian 36.3): teks kotak ≥ 10 pt, teks garis ≥ 9 pt, audit kerapian wajib 0 masalah, diagram besar memakai **keduanya** (AI merencanakan per modul/skenario, sequence maks. 4–5 peserta + pemecahan otomatis sebagai cadangan). Urutan kerja U1 → U3 → U2. | Disetujui 2026-12-02 ("oke bisa eksekusi") |
 | K33 | Status laporan yang belum lengkap | Menggantikan bagian K17 "dikirim dengan catatan": file tetap bisa diunduh, tetapi bila masih ada [ISI DATA], klaim tanpa sumber, atau sitasi tanpa pasangan, statusnya **"Draf belum lengkap"** dan asisten menanyakan datanya. Data tidak pernah dikarang. | Pemilik menyerahkan pilihan ke rekomendasi (2026-12-31) |
 | K34 | Gambar AI di Presentasi | Menggantikan pembuatan otomatis setelah "Gunakan hasil ini". Pilihan disimpan **per presentasi**: Tanya dulu (bawaan), Buat otomatis, atau Tanpa gambar AI. Kuota tidak dipotong tanpa persetujuan. Pesan seperti "tanpa gambar AI" langsung mematikannya; AI tidak bisa menyalakannya kembali. | Diminta di brief pemilik (bug 9, 2026-12-31) |
+| K35 | Ukuran huruf minimum isi Presentasi | Isi slide paling kecil **14 pt**. Yang tidak muat dipecah ke slide lanjutan: pada hasil AI, dan pada file PPTX yang diunduh (presentasi tersimpan tidak berubah). Keterangan gambar tetap 12 pt. Kotak yang ukurannya diatur sendiri oleh pengguna dihormati. |
+| K36 | Slide yang gagal pemeriksaan visual | Diperbaiki sendiri oleh sistem bila bisa. Sisanya dikembalikan ke AI paling banyak dua kali, lalu diserahkan dengan catatan yang jujur (sejalan dengan K17). Hanya slide bermasalah yang disentuh. |
 
 ## 4. Rancangan ringkas per fitur
 
@@ -2449,7 +2451,7 @@ ulang dan sampul terisi otomatis; database logo kampus sekitar 30 kampus, wajib 
   Belum diuji dengan AI sungguhan dan belum di produksi.
 - Fase 2 (bug 6 sampai 11) ada di bagian 45.
 
-## 45. Perbaikan bug keluhkampus.id, Fase 2 (brief pemilik 2026-12-31, DIKERJAKAN, commit lokal, BELUM di-push)
+## 45. Perbaikan bug keluhkampus.id, Fase 2 (brief pemilik 2026-12-31, DIKERJAKAN dan sudah di produksi, commit `7bd0f2c`)
 
 - **Bug 6, kartu keluar slide** (`3aae188`): tinggi kartu dihitung dari ruang yang tersisa; isi yang tetap tidak muat pada 14 pt
   dipecah menjadi beberapa slide (`split-slides.ts`). Revisi AI tidak memecah slide.
@@ -2463,6 +2465,24 @@ ulang dan sampul terisi otomatis; database logo kampus sekitar 30 kampus, wajib 
   (`figure-followup.ts`), paling lama 20 menit. Tombol DOCX menunggu paling lama 10 menit dan bisa dilewati.
 - Verifikasi lokal: `npm test` 514/514, `tsc` bersih, `security:check` dan build lulus. Dicek di browser dengan akun uji lokal: tiga kartu di
   samping gambar, hapus/urungkan, simpan dengan kartu kosong, "Tanpa gambar AI" tersimpan, 45 gambar DOCX tampil, dan DOCX terkirim otomatis.
-  Belum diuji dengan AI sungguhan dan belum di produksi. Editor belum dicek di layar HP.
+  Belum diuji dengan AI sungguhan. Editor belum dicek di layar HP.
 - Tanpa migrasi database. Data lama tetap terbaca karena semua kolom baru opsional.
-- **Fase 3 dan pemeriksaan visual otomatis belum dikerjakan** (bug 12 sampai 17).
+- Fase 3 dan pemeriksaan visual otomatis: lihat bagian 46.
+
+## 46. Perbaikan bug keluhkampus.id, Fase 3 dan pemeriksaan visual (brief pemilik 2026-12-31, DIKERJAKAN, commit lokal, BELUM di-push)
+
+- **Bug 12, judul kartu panjang** (`5a815a3`): kapsul judul Penelitian Modern bertinggi tetap sehingga baris kedua biru di atas kartu biru.
+  Judul mengecil sampai batas minimum lalu membungkus; ukurannya sama untuk satu baris kartu.
+- **Bug 13, kontras** (`bd3a6ac`, `cab933c`): warna teks dihitung dari warna di belakangnya, minimal 4,5:1, di semua template
+  (`legibility.ts`). Bila tidak ada satu warna yang cukup, teks diberi alas tipis berwarna slide.
+- **Bug 14, Acak ulang dekorasi** (`7e82252`): tombol hanya mengubah kerutan tepi. Susunan kini disimpan di `design.decor` (opsional).
+- **Bug 15, ekspor PPTX** (`dc7d498`): satu teks = satu paragraf dengan word wrap; minimum 14 pt, lihat K35 (`split-slides.ts`).
+- **Bug 16, catatan sumber** (`6d21c8f`): baris "Sumber:" hanya ditulis bila sumbernya ada.
+- **Bug 17, daftar presentasi** (`069820e`): kerangka selama dimuat; kegagalan memuat tidak disebut "belum ada presentasi".
+- **Pemeriksaan visual** (`577a002`, `visual-check.ts`): teks tidak muat, objek keluar slide, tabrakan, kontras rendah, dan teks hilang.
+  Lihat K36. Pemeriksaan memakai posisi dan ukuran huruf dari perender yang sama dengan pratinjau dan PPTX, bukan gambar piksel.
+  Gambar AI yang dipasang setelah deck diterima tidak diperiksa ulang saat dipasang.
+- Verifikasi lokal: `npm test` 534/534, `tsc`, `security:check`, dan build lulus. Tiga deck contoh dibuka di Microsoft PowerPoint dan pembungkusan
+  barisnya sesuai. Di browser (akun uji lokal): kerangka daftar, acak dekorasi, dan unduhan PPTX. Belum diuji dengan AI sungguhan; editor
+  belum dicek di layar HP.
+- Tanpa migrasi database. Presentasi lama tetap terbuka; sebagian teksnya bisa berubah warna atau ukuran karena aturan kontras dan 14 pt.
