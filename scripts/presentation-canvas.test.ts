@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import * as imageLayout from "../src/lib/presentation/image-layout.ts";
+import * as editOps from "../src/lib/presentation/edit-ops.ts";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
@@ -78,6 +79,7 @@ function hooksFixture(host: object = {}) {
       if (!(index in frame.slots)) frame.slots[index] = { current: initial };
       return frame.slots[index];
     },
+    useCallback(callback: unknown) { cursor++; return callback; },
     useEffect(effect: () => void | (() => void), dependencies?: readonly unknown[]) {
       const index = cursor++;
       const current = frame;
@@ -111,6 +113,14 @@ function hooksFixture(host: object = {}) {
   };
 }
 
+/** Hook riwayat asli, memakai state tiruan fixture yang sama. */
+async function historyHook(react: unknown) {
+  const source = await readFile(new URL("useDeckHistory.ts", directory), "utf8");
+  const exports: Props = {};
+  runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { exports, require: (name: string) => { assert.equal(name, "react"); return react; } });
+  return exports;
+}
+
 async function loadComponent(file: string, react: unknown, overrides: Props = {}, globals: Props = {}, realJsx = false) {
   const source = await readFile(new URL(file, directory), "utf8");
   const compiled = ts.transpileModule(source, {
@@ -127,6 +137,7 @@ async function loadComponent(file: string, react: unknown, overrides: Props = {}
     "lucide-react": icons,
     "@/lib/presentation/layout": layout,
     "@/lib/presentation/image-layout": imageLayout,
+    "@/lib/presentation/edit-ops": editOps,
     "@/lib/presentation/motion": motion,
     "@/lib/presentation/model": model,
     "@/lib/presentation/presets": presets,
@@ -136,6 +147,7 @@ async function loadComponent(file: string, react: unknown, overrides: Props = {}
     "@/lib/presentation/document-figures": documentFigures,
     "@/lib/presentation/sample-deck": sampleDeck,
     "./TemplateGallery": { default: () => null },
+    "./useDeckHistory": await historyHook(react),
     "./fonts.css": {},
     "./presentation.module.css": { default: new Proxy({}, { get: (_, name) => String(name) }) },
     "@/components/ui/GuidedTour": { default: () => null },
@@ -626,4 +638,75 @@ test("signed-out presentation uses the same plain heading and requires login wit
   assert.equal(content(find(tree, (element) => element.type === "h1", "signed-out heading")), "Buat presentasi dengan AI");
   invoke(button(tree, "Masuk untuk membuat presentasi"), "onClick");
   assert.equal(opened, 1);
+});
+
+test("Delete dan Backspace pada objek kanvas meminta penghapusan; saat terkunci tidak terjadi apa-apa", async () => {
+  const fixture = await canvasFixture();
+  const removed: EditTarget[] = [];
+  Object.assign(fixture.props, { onRemove: (target: EditTarget) => removed.push(target) });
+  const press = (key: string) => invoke(button(fixture.render(), "Pilih dan geser Teks 1"), "onKeyDown", { key, shiftKey: false, preventDefault() {} });
+  press("Delete"); press("Backspace");
+  assert.deepEqual(removed, ["body-0", "body-0"]);
+  fixture.props.disabled = true;
+  press("Delete");
+  assert.equal(removed.length, 2);
+  assert.equal(fixture.changes.length, 0);
+});
+
+test("editor: hapus kartu, urungkan dengan Ctrl+Z, dan kartu kosong dibuang saat disimpan", async (t) => {
+  const hooks = hooksFixture({ click() {} });
+  t.after(hooks.cleanup);
+  const Canvas = () => null;
+  const deck = deckFixture();
+  deck.slides[0] = { ...deck.slides[0], art: undefined, layout: "cards", body: ["Satu", "Dua", "Tiga"] };
+  delete deck.slides[0].art;
+  const project = { id: "offline-project", revision: 2, deck, history: [{ revision: 1, title: "Lama", createdAt: "2026-11-06T00:00:00Z" }] };
+  const saved: model.PresentationDeck[] = [];
+  const listeners = new Set<(event: unknown) => void>();
+  const workspaceModule = await loadComponent("PresentationWorkspace.tsx", hooks.react, {
+    "@/components/AuthProvider": { useAuth: () => ({ user: { id: "offline-owner" }, loading: false }), authenticatedFetch: async (url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        const sent = JSON.parse(String(init.body)).deck;
+        if (!model.deckSchema.safeParse(sent).success) return Response.json({ success: false, error: "ditolak" }, { status: 400 });
+        saved.push(sent);
+        return Response.json({ success: true, project: { ...project, revision: 3, deck: sent } });
+      }
+      return Response.json(url === "/api/presentasi" ? { success: true, projects: [{ id: project.id, title: deck.title, revision: 2, updatedAt: "2026-11-06T00:00:00Z" }] } : { success: true, project });
+    } },
+    "@/lib/client/agent-run": { fetchActiveRun: async () => null, isRunLive: () => false },
+    "@/lib/errors": { getErrorMessage: (error: Error) => error.message },
+    "./PresentationChat": { default: () => null },
+    "./PresentationPlanPanel": { default: () => null },
+    "./SlideCanvas": { default: Canvas, TARGET_LABELS: { title: "Judul", eyebrow: "Label", "body-0": "Teks 1", "body-1": "Teks 2", "body-2": "Teks 3", "body-3": "Teks 4", art: "Gambar" } },
+    "./SlidePlayer": { default: () => null },
+    "./VisualControls": { default: () => null },
+  }, { URLSearchParams, window: { addEventListener: (_: string, listener: (event: unknown) => void) => listeners.add(listener), removeEventListener: (_: string, listener: (event: unknown) => void) => listeners.delete(listener), confirm: () => true, location: { search: "", pathname: "/presentasi" }, history: { replaceState() {} } } });
+  const library = hooks.render(workspaceModule.default);
+  hooks.render(library.type as Component, library.props); await flush();
+  await invoke(button(hooks.render(library.type as Component, library.props), deck.title), "onClick");
+  const editor = hooks.render(library.type as Component, library.props);
+  const render = () => hooks.render(editor.type as Component, editor.props);
+  render(); await flush();
+  invoke(button(render(), "Edit slide"), "onClick");
+  const canvas = () => find(render(), (element) => element.type === Canvas, "canvas");
+  const body = () => plain((canvas().props.deck as model.PresentationDeck).slides[0].body);
+  render();
+  assert.equal(button(render(), "Urungkan").props.disabled, true);
+  invoke(canvas(), "onSelect", "body-1");
+  invoke(button(render(), "Hapus teks 2"), "onClick");
+  assert.deepEqual(body(), ["Satu", "Tiga"]);
+  render();
+  for (const listener of [...listeners]) listener({ key: "z", ctrlKey: true, target: { closest: () => ({}) }, preventDefault() {} });
+  assert.deepEqual(body(), ["Satu", "Tiga"], "Ctrl+Z di kotak teks diurus browser");
+  for (const listener of [...listeners]) listener({ key: "z", ctrlKey: true, target: null, preventDefault() {} });
+  assert.deepEqual(body(), ["Satu", "Dua", "Tiga"]);
+  invoke(canvas(), "onRemove", "title");
+  assert.equal((canvas().props.deck as model.PresentationDeck).slides[0].title, deck.slides[0].title, "judul tidak bisa dihapus");
+  invoke(canvas(), "onSelect", "body-1");
+  const field = find(render(), (element) => element.type === "textarea" && element.props.value === "Dua", "teks 2");
+  invoke(field, "onChange", { target: { value: "  " } });
+  invoke(button(render(), "Simpan"), "onClick"); await flush(); await flush();
+  assert.equal(saved.length, 1, content(render()));
+  assert.deepEqual(saved[0].slides[0].body, ["Satu", "Tiga"]);
+  assert.deepEqual(body(), ["Satu", "Tiga"]);
 });

@@ -13,9 +13,9 @@ export function setObjectBounds(slide: PresentationSlide, target: EditTarget, bo
   return adjustSlideElement(slide, target, bounds);
 }
 
-export default function SlideCanvas({ deck, index, disabled, selected, onSelect, onChange }: {
+export default function SlideCanvas({ deck, index, disabled, selected, onSelect, onChange, onRemove }: {
   deck: PresentationDeck; index: number; disabled: boolean; selected: EditTarget | null;
-  onSelect: (target: EditTarget) => void; onChange: (slide: PresentationSlide) => void;
+  onSelect: (target: EditTarget) => void; onChange: (slide: PresentationSlide) => void; onRemove?: (target: EditTarget) => void;
 }) {
   const slide = deck.slides[index];
   const scene = sceneFor(deck, index, slide);
@@ -67,6 +67,7 @@ export default function SlideCanvas({ deck, index, disabled, selected, onSelect,
 
   function keyMove(event: KeyboardEvent<HTMLButtonElement>, target: EditTarget, bounds: Bounds) {
     if (disabled) return;
+    if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); onRemove?.(target); return; }
     const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     const delta = arrows[event.key as keyof typeof arrows];
     if (!delta) return;
