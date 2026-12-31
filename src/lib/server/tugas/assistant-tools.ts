@@ -10,6 +10,7 @@
  * -----------------------------------------------------------------------------
  */
 
+import { pageRows } from "@/lib/server/tugas/paging";
 import type OpenAI from "openai";
 import fs from "node:fs/promises";
 import { prisma } from "@/lib/db/prisma";
@@ -244,7 +245,7 @@ async function getCourseOverview(ctx: ToolContext): Promise<ToolResult> {
 
 async function listSubmissions(
   ctx: ToolContext,
-  args: { tugasId?: string; pertemuan?: number; title?: string; classId?: string; onlyUngraded?: boolean; onlyLate?: boolean; includeNotes?: boolean },
+  args: { tugasId?: string; pertemuan?: number; title?: string; classId?: string; onlyUngraded?: boolean; onlyLate?: boolean; includeNotes?: boolean; offset?: number },
 ): Promise<ToolResult> {
   const tugases = await resolveTugas(ctx, args);
   const out = [];
@@ -295,7 +296,8 @@ async function listSubmissions(
       })),
     });
   }
-  return { hasil: out };
+  const page = pageRows(out.flatMap((t) => t.submissions.map((row) => ({ tugasId: t.tugasId, row }))), args.offset);
+  return { halaman: page.info, hasil: out.map((t) => ({ ...t, submissions: page.rows.filter((r) => r.tugasId === t.tugasId).map((r) => r.row) })) };
 }
 
 /** Analisis keterlambatan: per tugas / per kelas / per mahasiswa. */
@@ -332,7 +334,7 @@ async function analyzeLateness(ctx: ToolContext, args: { tugasId?: string; perte
 }
 
 /** Daftar mahasiswa: roster + akun user yang terdaftar (enrollment) + pencocokan. */
-async function listStudents(ctx: ToolContext, args: { classId?: string; query?: string }): Promise<ToolResult> {
+async function listStudents(ctx: ToolContext, args: { classId?: string; query?: string; offset?: number }): Promise<ToolResult> {
   const q = args.query?.trim();
   const [roster, enrollments, subUsers] = await Promise.all([
     prisma.mahasiswa.findMany({
@@ -375,16 +377,20 @@ async function listStudents(ctx: ToolContext, args: { classId?: string; query?: 
     })
     .filter((a) => !q || [a.email, a.namaAkun, a.nim, a.namaSubmit].some((v) => v?.toLowerCase().includes(q.toLowerCase())));
   const nimWithAccount = new Set([...identByUser.values()].map((i) => normalizeNim(i.nim)));
+  const rosterRows = roster.map((r) => ({ nim: r.nim, nama: r.name, email: r.email, kelas: r.class?.name ?? "-", punyaAkunAktif: nimWithAccount.has(normalizeNim(r.nim)) }));
+  // Satu urutan halaman: seluruh roster dulu, lalu akun.
+  const page = pageRows([...rosterRows.map((roster) => ({ roster })), ...akun.map((akun) => ({ akun }))], args.offset);
   return {
-    roster: roster.map((r) => ({ nim: r.nim, nama: r.name, email: r.email, kelas: r.class?.name ?? "-", punyaAkunAktif: nimWithAccount.has(normalizeNim(r.nim)) })),
-    akun: akun.slice(0, 300),
+    halaman: page.info,
+    roster: page.rows.flatMap((r) => ("roster" in r ? [r.roster] : [])),
+    akun: page.rows.flatMap((r) => ("akun" in r ? [r.akun] : [])),
     ringkasan: { roster: roster.length, akunTerdaftar: enrollments.length, akunBelumPernahSubmit: akun.filter((a) => a.jumlahSubmit === 0).length, rosterTanpaAkun: roster.filter((r) => !nimWithAccount.has(normalizeNim(r.nim))).length },
   };
 }
 
 async function listMissing(
   ctx: ToolContext,
-  args: { tugasId?: string; pertemuan?: number; title?: string; classId?: string },
+  args: { tugasId?: string; pertemuan?: number; title?: string; classId?: string; offset?: number },
 ): Promise<ToolResult> {
   const tugases = await resolveTugas(ctx, args);
   const out = [];
@@ -412,7 +418,8 @@ async function listMissing(
       catatan: roster.length === 0 ? "Roster kosong, impor roster mahasiswa dulu agar daftar ini akurat." : undefined,
     });
   }
-  return { hasil: out };
+  const page = pageRows(out.flatMap((t) => t.daftarBelumKumpul.map((row) => ({ tugasId: t.tugasId, row }))), args.offset);
+  return { halaman: page.info, hasil: out.map((t) => ({ ...t, daftarBelumKumpul: page.rows.filter((r) => r.tugasId === t.tugasId).map((r) => r.row) })) };
 }
 
 async function getStudentHistory(ctx: ToolContext, args: { nim?: string; name?: string }): Promise<ToolResult> {
@@ -941,7 +948,7 @@ async function setFeedback(
   return { ok: true, submissionId: s.id, nim: s.nim, nama: s.name, nilai: updated.nilai, huruf: nilaiToHuruf(updated.nilai), feedback: updated.feedback };
 }
 
-async function rekapNilai(ctx: ToolContext, args: { classId?: string; tugasId?: string; pertemuan?: number }): Promise<ToolResult> {
+async function rekapNilai(ctx: ToolContext, args: { classId?: string; tugasId?: string; pertemuan?: number; offset?: number }): Promise<ToolResult> {
   const tugases = args.tugasId || args.pertemuan
     ? await resolveTugas(ctx, args)
     : await prisma.tugas.findMany({ where: { courseId: ctx.courseId }, include: { class: true }, orderBy: [{ pertemuan: "asc" }, { deadline: "asc" }] });
@@ -975,10 +982,12 @@ async function rekapNilai(ctx: ToolContext, args: { classId?: string; tugasId?: 
     const rata = nilaiList.length ? Math.round((nilaiList.reduce((a, b) => a + b, 0) / nilaiList.length) * 10) / 10 : null;
     return { ...info, kumpul: mine.length, dariTugas: tugases.length, dinilai: nilaiList.length, rataRata: rata, huruf: nilaiToHuruf(rata === null ? null : Math.round(rata)), perTugas };
   });
+  const page = pageRows(rows, args.offset);
   return {
     tugas: tugases.map((t) => ({ id: t.id, pertemuan: t.pertemuan, title: t.title })),
     jumlahMahasiswa: rows.length,
-    rekap: rows,
+    halaman: page.info,
+    rekap: page.rows,
   };
 }
 
@@ -1138,7 +1147,7 @@ export const TOOL_DEFS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: "listSubmissions",
       description: "Daftar pengumpulan satu tugas: nim, nama, email akun, kelas, status, waktu kumpul, keterlambatan (menit & label), file, catatan mahasiswa, nilai, feedback, indikasi. includeNotes=true untuk catatan/feedback lebih panjang.",
-      parameters: { type: "object", properties: { ...tugasSelector, classId: { type: "string" }, onlyUngraded: { type: "boolean" }, onlyLate: { type: "boolean" }, includeNotes: { type: "boolean" } } },
+      parameters: { type: "object", properties: { ...tugasSelector, classId: { type: "string" }, onlyUngraded: { type: "boolean" }, onlyLate: { type: "boolean" }, includeNotes: { type: "boolean" }, offset: { type: "integer", description: "Mulai baris ke-n; pakai offsetBerikutnya dari hasil sebelumnya." } } },
     },
   },
   {
@@ -1146,7 +1155,7 @@ export const TOOL_DEFS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: "listMissing",
       description: "Mahasiswa di roster yang BELUM mengumpulkan untuk tugas/pertemuan tertentu. Tanpa selector → semua tugas.",
-      parameters: { type: "object", properties: { ...tugasSelector, classId: { type: "string" } } },
+      parameters: { type: "object", properties: { ...tugasSelector, classId: { type: "string" }, offset: { type: "integer", description: "Mulai baris ke-n; pakai offsetBerikutnya dari hasil sebelumnya." } } },
     },
   },
   {
@@ -1162,7 +1171,7 @@ export const TOOL_DEFS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: "listStudents",
       description: "SUMBER IDENTITAS mahasiswa: roster lengkap (nim, nama, email, kelas) + akun user yang bergabung ke course (email, nama akun, nim yang dipakai, jumlah submit, ada di roster atau tidak). Pakai untuk mencocokkan nama/NIM pengumpulan dengan data resmi. query untuk cari nama/nim/email.",
-      parameters: { type: "object", properties: { classId: { type: "string" }, query: { type: "string" } } },
+      parameters: { type: "object", properties: { classId: { type: "string" }, query: { type: "string" }, offset: { type: "integer", description: "Mulai baris ke-n; pakai offsetBerikutnya dari hasil sebelumnya." } } },
     },
   },
   {
@@ -1210,7 +1219,7 @@ export const TOOL_DEFS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: "rekapNilai",
       description: "Rekap nilai per mahasiswa (per tugas + rata-rata + huruf). Bisa difilter kelas/tugas.",
-      parameters: { type: "object", properties: { ...tugasSelector, classId: { type: "string" } } },
+      parameters: { type: "object", properties: { ...tugasSelector, classId: { type: "string" }, offset: { type: "integer", description: "Mulai baris ke-n; pakai offsetBerikutnya dari hasil sebelumnya." } } },
     },
   },
   {
