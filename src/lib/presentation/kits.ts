@@ -73,13 +73,19 @@ export class KitCtx {
   readonly sizes = new Map<TextElement, number>();
   readonly rand: () => number;
   readonly deckRand: () => number;
+  private readonly decorRand: () => number;
   constructor(readonly t: KitTokens, readonly slide: PresentationSlide, readonly design: DeckDesign, readonly index: number, readonly total: number, readonly deckTitle: string) {
     this.rand = random(design.seed ^ hashString(slide.id));
     this.deckRand = random(design.seed);
+    this.decorRand = random(design.seed ^ Math.imul((design.decor ?? 0) + 1, 0x9e3779b1));
   }
   get art() { return this.slide.art; }
-  /** Ganjil/genap per slide untuk membalik posisi dekorasi. */
-  get flip() { return this.index % 2 === 1; }
+  /** Ganjil/genap per slide untuk membalik posisi dekorasi; tiap "Acak ulang dekorasi" membalik semuanya. */
+  get flip() { return (this.index + (this.design.decor ?? 0)) % 2 === 1; }
+  /** Susunan dekorasi ganjil: komposisi yang tidak dibalik per slide ikut berubah di sini. */
+  get mirrored() { return (this.design.decor ?? 0) % 2 === 1; }
+  /** Variasi dekorasi: pilihan pertama = susunan asli template, selebihnya dipakai setelah dekorasi diacak. */
+  pick<T>(first: T, ...rest: T[]): T { return this.design.decor ? [first, ...rest][Math.floor(this.decorRand() * (rest.length + 1))] : first; }
 
   shape(kind: ShapeElement["shape"], x: number, y: number, w: number, h: number, fill: string, options: Partial<Omit<ShapeElement, "type" | "shape" | "x" | "y" | "w" | "h" | "fill">> = {}) {
     const element: ShapeElement = { type: "shape", shape: kind, x, y, w, h, fill, ...options };
@@ -232,9 +238,9 @@ const denim: KitSpec = {
     const big = role !== "content";
     const f = c.flip;
     // Noda cat air di satu sudut, pita kotak-kotak di sudut lain.
-    c.texture(f ? "catair-2" : "catair-1", { x: f ? -1.6 : W - 4.6, y: -1.4, w: 6.2, h: 5.4 }, blotTint, { opacity: 0.9 });
+    c.texture(c.pick(f ? "catair-2" : "catair-1", "catair-3", "catair-1"), { x: f ? -1.6 : W - 4.6, y: c.pick(-1.4, 2.9, -2.2), w: 6.2, h: 5.4 }, blotTint, { opacity: 0.9 });
     const bw = big ? 7.5 : 5.2, bh = big ? 1.7 : 1.3;
-    const band = S.rotated(S.roundRect(bw, bh, 0), bw, bh, f ? 32 : -28);
+    const band = S.rotated(S.roundRect(bw, bh, 0), bw, bh, (f ? 32 : -28) + c.pick(0, 12, -14));
     c.texture("gingham", { x: (f ? W - (big ? 5.2 : 3.3) : (big ? -1.6 : -2.0)) + band.dx, y: H - (big ? 2.3 : 1.55) + band.dy, w: band.w, h: band.h }, ginghamTint, { mask: band.points });
     if (big) {
       const band2 = S.rotated(S.roundRect(6.5, 1.5, 0), 6.5, 1.5, f ? -30 : 34);
@@ -249,7 +255,12 @@ const denim: KitSpec = {
       c.poly(x, y, s, s, t.soft, S.star(5, 0.55), { opacity: 0.9 });
       c.poly(x + s * 0.18, y + s * 0.2, s * 0.64, s * 0.64, t.bg, S.star(5, 0.55), { open: false, opacity: 0, lineColor: "FFFFFF", lineWidth: 1.5, dash: "dot" });
     };
-    starAt(f ? W - 1.6 : 0.4, f ? 0.35 : H - 1.5, big ? 1.25 : 0.9);
+    starAt(f ? W - 1.6 : 0.4, f ? 0.35 : H - 1.5, big ? 1.25 : c.pick(0.9, 0.75, 1.05));
+    // Setelah diacak: hiasan tambahan di tepi, di luar bingkai jahitan.
+    if (c.design.decor) {
+      const top = c.pick(true, false), s = c.pick(0.5, 0.6);
+      for (let i = 0, x = c.pick(4.2, 5.6, 7.4); i < c.pick(1, 2, 3); i++, x += 0.75) c.poly(x, top ? 0.1 : H - 0.62, s, s, i % 2 ? t.accent : t.primary, S.star(5, 0.55), { opacity: 0.85 });
+    }
     if (big) starAt(f ? 0.7 : W - 2.2, f ? H - 1.6 : 0.5, 0.8);
     const button = (x: number, y: number, s: number) => {
       c.shape("ellipse", x, y, s, s, t.deep);
@@ -257,7 +268,7 @@ const denim: KitSpec = {
       for (const [dx, dy] of [[0.36, 0.36], [0.56, 0.36], [0.36, 0.56], [0.56, 0.56]]) c.shape("ellipse", x + s * dx - s * 0.04, y + s * dy - s * 0.04, s * 0.12, s * 0.12, mix(t.primary, "FFFFFF", 0.5));
     };
     if (big) { button(f ? 0.5 : W - 2.6, f ? 2.6 : H - 1.05, 0.95); button(f ? W - 3.3 : 2.4, f ? 0.25 : H - 1.3, 0.75); }
-    else button(f ? 0.35 : W - 1.25, f ? 0.3 : H - 1.2, 0.8);
+    else button(f ? 0.35 : W - 1.25, f ? 0.3 : H - 1.2, c.pick(0.8, 0.65, 0.95));
     // Bingkai jahitan putus-putus di area isi.
     const area = { x: 0.9, y: 0.75, w: W - 1.8, h: H - 1.4 };
     if (role === "content") c.shape("roundRect", area.x, area.y, area.w, area.h, t.bg, { opacity: 0, lineColor: mix(t.primary, t.bg, 0.35), lineWidth: 1.6, dash: "dash" });
@@ -306,8 +317,8 @@ const kliping: KitSpec = {
     const { t } = c;
     // Kolase tepi: koran, kertas kotak, glitter; lalu lembar kertas kusut sobek di tengah.
     const torn = (w: number, h: number) => S.tornRect(c.rand, w, h, 0.22, 0.25);
-    c.texture("koran", { x: -0.3, y: -0.3, w: 5.2, h: 3.4 }, { dark: "4A4A4A", light: "F3EEE6" }, { mask: torn(5.2, 3.4) });
-    c.texture("kertas-kotak", { x: W - 5.2, y: H - 3.2, w: 5.5, h: 3.5 }, { dark: "7F8794", light: "FFFFFF" }, { mask: torn(5.5, 3.5) });
+    c.texture("koran", { x: c.mirrored ? W - 4.9 : -0.3, y: -0.3, w: 5.2, h: 3.4 }, { dark: "4A4A4A", light: "F3EEE6" }, { mask: torn(5.2, 3.4) });
+    c.texture("kertas-kotak", { x: c.mirrored ? -0.3 : W - 5.2, y: H - 3.2, w: 5.5, h: 3.5 }, { dark: "7F8794", light: "FFFFFF" }, { mask: torn(5.5, 3.5) });
     c.texture("glitter", { x: c.flip ? W - 1.3 : -0.2, y: -0.2, w: 1.5, h: H * 0.62 }, { dark: t.primary, light: mix(t.primary, "FFFFFF", 0.75) }, { mask: torn(1.5, H * 0.62) });
     c.texture("glitter", { x: c.flip ? -0.2 : W - 1.3, y: H * 0.45, w: 1.5, h: H * 0.6 }, { dark: mix(t.accent, t.primary, 0.3), light: mix(t.accent, "FFFFFF", 0.7) }, { mask: torn(1.5, H * 0.6) });
     const sheet = { x: 0.55, y: 0.5, w: W - 1.1, h: H - 1.0 };
@@ -317,7 +328,7 @@ const kliping: KitSpec = {
     const sp = (x: number, y: number, s: number) => c.poly(x, y, s, s, "FFFFFF", S.sparkle(), { opacity: 0.95 });
     sp(c.flip ? W - 2.2 : 1.4, 1.0, 0.5); sp(c.flip ? 1.2 : W - 1.9, H - 1.7, 0.42);
     if (role !== "content") sp(W / 2 + 3.2, 1.3, 0.32);
-    if (role !== "content" || (c.index % 3 === 0 && c.slide.layout !== "portrait")) {
+    if (role !== "content" || (c.index % 3 === c.pick(0, 1, 2) && c.slide.layout !== "portrait")) {
       const bx = c.flip ? W - 2.1 : 0.4, by = c.flip ? H - 1.9 : 0.2;
       c.poly(bx, by, 1.5, 1.4, mix(t.primary, "FFFFFF", 0.25), S.butterfly(), { lineColor: t.deep, lineWidth: 1 });
     }
@@ -398,7 +409,7 @@ const vintage: KitSpec = {
     c.texture("kertas-tua", card, { dark: mix(t.text, "FFFFFF", 0.55), light: t.surface }, { mask: S.stampRect(card.w, card.h, 0.13) });
     c.stroke(card.x + (c.flip ? card.w - 2.0 : 0.3), card.y + card.h - 0.8, 1.6, 0.6, t.primary, S.spiral(1.6), 2.2, { opacity: 0.85 });
     const sp = (x: number, y: number, s: number) => c.poly(x, y, s, s, t.accent, S.sparkle());
-    sp(c.flip ? card.x + 0.2 : card.x + card.w - 1.2, card.y + card.h - 1.3, 0.75); sp(c.flip ? card.x + 0.85 : card.x + card.w - 0.55, card.y + card.h - 0.75, 0.42);
+    sp(c.flip ? card.x + 0.2 : card.x + card.w - 1.2, card.y + card.h - 1.3, c.pick(0.75, 0.6, 0.85)); sp(c.flip ? card.x + 0.85 : card.x + card.w - 0.55, card.y + card.h - 0.75, 0.42);
     return { x: card.x + 0.75, y: card.y + 0.45, w: card.w - 1.5, h: card.h - 0.9 };
   },
   heading(c, a) {
@@ -419,15 +430,16 @@ const vintage: KitSpec = {
     c.poly(card.x - 0.12, card.y - 0.12, card.w + 0.24, card.h + 0.24, "D9A441", S.roundRect(card.w + 0.24, card.h + 0.24, 0.3));
     c.texture("kertas-kotak", card, { dark: mix(t.primary, "FFFFFF", 0.35), light: "FFFFFF" }, { mask: S.roundRect(card.w, card.h, 0.25) });
     for (let i = 0; i < 8; i++) c.shape("ellipse", card.x + 0.45 + i * 0.95, card.y - 0.32, 0.38, 0.5, "D9A441", { lineColor: mix("D9A441", "000000", 0.3), lineWidth: 1 });
-    c.stroke(card.x + 1.4, card.y - 0.55, 0.45, 1.1, "8A9BA8", S.paperclip(), 2.2);
-    c.stroke(card.x + card.w - 1.6, card.y - 0.55, 0.45, 1.1, "8A9BA8", S.paperclip(), 2.2);
+    c.stroke(card.x + (c.mirrored ? 2.6 : 1.4), card.y - 0.55, 0.45, 1.1, "8A9BA8", S.paperclip(), 2.2);
+    c.stroke(card.x + card.w - (c.mirrored ? 0.8 : 1.6), card.y - 0.55, 0.45, 1.1, "8A9BA8", S.paperclip(), 2.2);
     // Segel bundar dengan foto/ilustrasi di kanan.
     const seal = { x: 8.6, y: 1.6, w: 4.2, h: 4.2 };
     c.shape("ellipse", seal.x - 0.25, seal.y - 0.25, seal.w + 0.5, seal.h + 0.5, mix(t.primary, "000000", 0.15));
     c.shape("ellipse", seal.x - 0.12, seal.y - 0.12, seal.w + 0.24, seal.h + 0.24, "F4EBDD");
     c.photo(seal, "ellipse");
     const sp = (x: number, y: number, s: number) => c.poly(x, y, s, s, t.accent, S.sparkle());
-    sp(card.x + card.w - 0.9, card.y + card.h - 0.4, 1.1); sp(card.x + card.w - 1.5, card.y + card.h + 0.35, 0.6);
+    if (c.mirrored) { sp(W - 1.5, 0.35, 1.1); sp(W - 2.3, 0.5, 0.6); }
+    else { sp(card.x + card.w - 0.9, card.y + card.h - 0.4, 1.1); sp(card.x + card.w - 1.5, card.y + card.h + 0.35, 0.6); }
     // Logo di pojok kiri atas kartu, di bawah cincin dan di kiri klip kertas.
     coverLogo(c, { x: card.x + 0.3, y: card.y + 0.3, w: 0.75, h: 0.75 });
     c.eyebrow({ x: card.x + 0.6, y: card.y + 0.55, w: card.w - 1.2, h: 0.5 }, 20, { color: t.primary, align: "center" });
@@ -455,9 +467,9 @@ const korporat: KitSpec = {
     // Grid titik 4x4 dan blok "daun" aksen di sudut.
     const dots = (x: number, y: number) => { for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) c.shape("ellipse", x + i * 0.17, y + j * 0.17, 0.07, 0.07, mix(t.text, t.bg, 0.1)); };
     if (role === "content") {
-      dots(W - 1.25, 0.45);
+      if (c.mirrored) dots(0.15, 0.12); else dots(W - 1.25, 0.45);
       c.poly(c.flip ? -0.7 : W - 1.6, H - 1.5, 2.3, 2.3, t.accent, S.roundRect(2.3, 2.3, c.flip ? [0, 0, 0, 0] : [1.15, 0, 0, 0]));
-      c.poly(c.flip ? W - 0.35 : -1.0, 2.2, 1.35, 2.2, t.accent, S.roundRect(1.35, 2.2, 0.35), { opacity: 0.95 });
+      c.poly(c.flip ? W - 0.35 : -1.0, c.pick(2.2, 1.2, 3.4), 1.35, 2.2, t.accent, S.roundRect(1.35, 2.2, 0.35), { opacity: 0.95 });
     }
     return { x: 0.85, y: 0.6, w: W - 1.7, h: H - 1.2 };
   },
@@ -482,8 +494,9 @@ const korporat: KitSpec = {
     // Foto penuh di kanan dipotong diagonal, segitiga aksen di depannya.
     const px = 6.3;
     c.photo({ x: px, y: 0, w: W - px, h: H }, [[0.16, 0], [1, 0], [1, 1], [0, 1]]);
-    c.poly(px - 0.4, H - 3.2, 3.2, 3.2, t.accent, [[0, 1], [1, 1], [0.15, 0]], { opacity: 0.95 });
-    c.poly(W - 2.4, 0, 2.4, 3.0, t.accent, [[1, 0], [1, 1], [0, 0]], { opacity: 0.9 });
+    const wedge = c.mirrored ? c.pick(2.2, 2.4, 4.2) : c.pick(3.2, 3.0);
+    c.poly(px - 0.4, H - wedge, wedge, wedge, t.accent, [[0, 1], [1, 1], [0.15, 0]], { opacity: 0.95 });
+    c.poly(W - 2.4, c.mirrored ? H - 3.0 : 0, 2.4, 3.0, t.accent, c.mirrored ? [[1, 0], [1, 1], [0, 1]] : [[1, 0], [1, 1], [0, 0]], { opacity: 0.9 });
     for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) c.shape("ellipse", 4.9 + i * 0.17, 5.55 + j * 0.17, 0.07, 0.07, mix(t.text, t.bg, 0.1));
     if (c.design.logo) c.els.push({ type: "image", fileId: c.design.logo, role: "cutout", alt: "Logo", x: 0.85, y: 0.6, w: 0.55, h: 0.55, crop: "contain" });
     if (c.design.institution) c.text(c.design.institution, { x: c.design.logo ? 1.5 : 0.85, y: 0.72, w: 4.8, h: 0.35 }, 13, { bold: true, color: t.text });
@@ -508,8 +521,11 @@ const seminar: KitSpec = {
   page(c, role) {
     const { t } = c;
     // Tab di tepi kiri-kanan, garis tipis atas, catatan kaki "JUDUL | 04".
-    c.poly(-0.25, H / 2 - 0.9, 0.55, 1.8, t.primary, S.roundRect(0.55, 1.8, 0.27));
-    c.poly(W - 0.3, H / 2 - 0.9, 0.55, 1.8, t.primary, S.roundRect(0.55, 1.8, 0.27));
+    const left = c.mirrored ? c.pick(1.5, 1.8, 2.1) : H / 2 - 0.9, right = c.mirrored ? c.pick(4.2, 4.5, 3.9) : H / 2 - 0.9;
+    c.poly(-0.25, left, 0.55, 1.8, t.primary, S.roundRect(0.55, 1.8, 0.27));
+    c.poly(W - 0.3, right, 0.55, 1.8, t.primary, S.roundRect(0.55, 1.8, 0.27));
+    // Setelah diacak: seperempat lingkaran aksen di sudut atas.
+    if (c.design.decor) { const s = c.pick(1.5, 1.2, 1.7); c.shape("ellipse", c.mirrored ? W - s / 2 : -s / 2, -s / 2, s, s, t.accent); }
     if (role === "content") {
       c.text(c.deckTitle.toUpperCase(), { x: W - 4.6, y: H - 0.6, w: 3.2, h: 0.3 }, 10, { fontFace: t.heading, bold: true, color: t.text, align: "right", spacing: 1 });
       c.line(W - 1.32, H - 0.62, 0, 0.32, t.text, 1);
@@ -575,15 +591,16 @@ const penelitian: KitSpec = {
     const { t } = c;
     // Garis kontur bergelombang di kanan, garis tipis atas-bawah, kapsul merek dan kapsul gradien.
     const lines = role === "content" ? 9 : 14;
-    for (let i = 0; i < lines; i++) c.stroke(W * 0.48, 0.9 + i * 0.36, W * 0.55, 2.4, mix(t.primary, t.bg, 0.78), S.wave(1.3, i * 0.32, 0.6), 0.9);
+    const waveX = c.mirrored ? -0.3 : W * 0.48, waveY = c.pick(0.9, 1.5, 2.1), waves = c.pick(1.3, 0.8, 1.9);
+    for (let i = 0; i < lines; i++) c.stroke(waveX, waveY + i * 0.36, W * 0.55, 2.4, mix(t.primary, t.bg, 0.78), S.wave(waves, i * 0.32, 0.6), 0.9);
     // Sampul/penutup: logo di ujung garis atas, tepat sebelum kapsul institusi (garis dipendekkan).
     const logo = !!c.design.logo && (role === "cover" || role === "closing");
     c.line(0, 0.62, W - (logo ? 4.0 : 3.0), 0, t.text, 1.2);
     if (logo) coverLogo(c, { x: W - 3.85, y: 0.24, w: 0.76, h: 0.76 });
-    c.line(1.8, H - 0.62, W - 1.8, 0, t.text, 1.2);
+    c.line(c.mirrored ? 0 : 1.8, H - 0.62, W - 1.8, 0, t.text, 1.2);
     c.shape("polygon", W - 2.9, 0.35, 3.2, 0.55, t.primary, { points: S.roundRect(3.2, 0.55, 0.27), gradient: { to: t.gradientTo, angle: 0 } });
     if (c.design.institution) c.text(c.design.institution.toUpperCase(), { x: W - 2.6, y: 0.47, w: 2.4, h: 0.3 }, 11, { color: "FFFFFF", bold: true });
-    c.shape("polygon", -0.4, H - 0.82, 2.4, 0.42, t.primary, { points: S.roundRect(2.4, 0.42, 0.21), gradient: { to: t.gradientTo, angle: 0 } });
+    c.shape("polygon", c.mirrored ? W - 2.0 : -0.4, H - 0.82, 2.4, 0.42, t.primary, { points: S.roundRect(2.4, 0.42, 0.21), gradient: { to: t.gradientTo, angle: 0 } });
     return { x: 0.9, y: 0.95, w: W - 1.8, h: H - 1.85 };
   },
   heading(c, a) {
@@ -641,8 +658,8 @@ const geometris: KitSpec = {
     const f = c.flip;
     sq(f ? -2.0 : W - 2.6, -2.6, big ? 4.6 : 3.6, t.primary, true);
     sq(f ? W - 2.4 : -2.4, H - 2.0, big ? 4.2 : 3.3, steel, true);
-    if (big) { sq(-2.5, -2.4, 4.0, steel); sq(W - 2.0, H - 2.4, 3.8, t.primary, true); }
-    c.shape("ellipse", f ? W - 1.6 : -0.9, f ? 4.6 : 3.4, 2.0, 2.0, BEIGE);
+    if (big) { sq(f && c.mirrored ? W - 1.6 : -2.5, -2.4, 4.0, steel); sq(f && c.mirrored ? -2.0 : W - 2.0, H - 2.4, 3.8, t.primary, true); }
+    c.shape("ellipse", f ? W - 1.6 : -0.9, (f ? 4.6 : 3.4) + c.pick(0, -0.9, 0.6), 2.0, 2.0, BEIGE);
     const dots = (x: number, y: number) => { if (c.slide.layout !== "portrait") for (let i = 0; i < 5; i++) for (let j = 0; j < 4; j++) c.shape("ellipse", x + i * 0.17, y + j * 0.17, 0.06, 0.06, t.accent); };
     dots(f ? W - 1.9 : 1.0, f ? H - 1.1 : 0.45);
     // Chevron ">>>" kecil.
@@ -699,9 +716,10 @@ const catair: KitSpec = {
     const strong = role !== "content";
     if (strong) c.shape("rect", 0, 0, W, H, mix(t.primary, "FFFFFF", 0.45));
     const tint = (k: number) => ({ dark: mix(t.primary, "000000", (strong ? 0.25 : 0.05) + k * 0.05), light: mix(t.primary, "FFFFFF", strong ? 0.35 : 0.82) });
-    c.texture("catair-1", { x: -3.0, y: -2.6, w: 10, h: 9 }, tint(0));
-    c.texture("catair-2", { x: W - 7.5, y: -2.0, w: 10, h: 9 }, tint(1), { opacity: 0.9 });
-    c.texture("catair-3", { x: 1.5, y: H - 4.2, w: 11, h: 7 }, tint(0), { opacity: 0.85 });
+    const low = c.mirrored;
+    c.texture(low ? "catair-3" : "catair-1", { x: -3.0, y: low ? H - 6.6 : -2.6, w: 10, h: 9 }, tint(0));
+    c.texture("catair-2", { x: W - 7.5, y: low ? H - 7.2 : -2.0, w: 10, h: 9 }, tint(1), { opacity: 0.9 });
+    c.texture(low ? "catair-1" : "catair-3", { x: 1.5 + c.pick(0, -1.5, 1.2), y: low ? -3.2 : H - 4.2, w: 11, h: 7 }, tint(0), { opacity: 0.85 });
     // Coretan doodle: bintang laut, kilau, spiral, garis gelombang.
     const doodle = mix(t.primary, "FFFFFF", 0.7);
     c.stroke(c.flip ? W - 1.8 : 0.5, 0.4, 1.0, 1.0, doodle, S.star(5, 0.4), 2);
@@ -1005,7 +1023,7 @@ export function layoutKitSlide(slide: PresentationSlide, design: DeckDesign, ind
       const capH = caption >= 0 ? 0.5 : 0;
       const maxW = area.w * 0.42, maxH = area.h - capH;
       const w = Math.min(maxW, (maxH - 0.24) * ratio + 0.24), h = Math.min(maxH, (w - 0.24) / ratio + 0.24);
-      const left = c.flip;
+      const left = c.index % 2 === 1;
       const box = { x: left ? area.x : area.x + area.w - w, y: area.y + (maxH - h) / 2, w, h };
       const column = { x: left ? area.x + w + 0.45 : area.x, y: area.y, w: area.w - w - 0.45, h: area.h };
       const top = c.tag("title", () => kit.heading(c, column, "left"));

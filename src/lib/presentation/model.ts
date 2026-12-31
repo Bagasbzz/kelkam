@@ -119,6 +119,8 @@ export const deckDesignSchema = z.object({
   fonts: z.enum(FONT_PAIR_IDS),
   kit: z.enum(KIT_IDS).optional(),
   seed: z.number().int().min(0).max(999_999),
+  /** Susunan dekorasi hasil "Acak ulang dekorasi"; tidak ada = susunan asli template. */
+  decor: z.number().int().min(0).max(999).optional(),
   institution: text(80).optional(),
   logo: slideArtSchema.shape.fileId.optional(),
 }).strict();

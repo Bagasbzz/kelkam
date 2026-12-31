@@ -42,9 +42,15 @@ export function templateDesign(template: KitTemplate, previous?: DeckDesign): De
   return {
     ...template.design,
     seed: previous?.seed ?? 4000,
+    ...(previous?.decor ? { decor: previous.decor } : {}),
     ...(previous?.institution ? { institution: previous.institution } : {}),
     ...(previous?.logo ? { logo: previous.logo } : {}),
   };
+}
+
+/** "Acak ulang dekorasi": susunan berikutnya selalu berbeda dari yang sedang tampil; isi dan warna tidak berubah. */
+export function shuffleDecor(design: DeckDesign, seed = Math.floor(Math.random() * 1_000_000)): DeckDesign {
+  return { ...design, seed, decor: ((design.decor ?? 0) + 1) % 1000 };
 }
 
 /** Deck contoh untuk satu template. Bila `deck` diberikan, pratinjau memakai slide pengguna sendiri. */

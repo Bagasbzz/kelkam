@@ -82,7 +82,7 @@ export const planInputSchema = z.object({
   // Preset animasi deck (K23 dikoreksi 2026-11-15: wajib ditanya; tanpa jawaban/ditolak → "none").
   animation: z.enum(ANIMATION_PRESETS).optional(),
   // Colors, frame and fonts chosen for this topic; the server adds the seed and checks the logo file.
-  design: deckDesignSchema.omit({ seed: true }).partial().optional(),
+  design: deckDesignSchema.omit({ seed: true, decor: true }).partial().optional(),
   slides: z.array(planSlideSchema).min(1).max(MAX_CHAT_SLIDES),
   images: z.array(planImageSchema).max(8).optional(),
   omitted: short(800).optional(),
