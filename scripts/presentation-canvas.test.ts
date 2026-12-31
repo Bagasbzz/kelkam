@@ -622,6 +622,50 @@ test("a fresh project shows no demo slides: empty editor, no download or slidesh
   assert.match(content(view), /Belum ada slide/);
 });
 
+test("daftar presentasi: kerangka saat dimuat, jumlah hanya setelah data siap, dan kegagalan tidak disebut kosong", async (t) => {
+  const open = async (respond: () => Promise<Response>) => {
+    const hooks = hooksFixture({ click() {} });
+    t.after(hooks.cleanup);
+    const workspaceModule = await loadComponent("PresentationWorkspace.tsx", hooks.react, {
+      "@/components/AuthProvider": { useAuth: () => ({ user: { id: "offline-owner" }, loading: false }), authenticatedFetch: respond },
+      "@/lib/client/agent-run": {},
+      "@/lib/errors": { getErrorMessage: (error: Error) => error.message },
+      "./PresentationChat": { default: () => null },
+      "./PresentationPlanPanel": { default: () => null },
+      "./SlideCanvas": { default: () => null, TARGET_LABELS: {} },
+      "./SlidePlayer": { default: () => null },
+      "./VisualControls": { default: () => null },
+    }, { URLSearchParams, window: { location: { search: "", pathname: "/presentasi" } } });
+    const library = hooks.render(workspaceModule.default);
+    return () => hooks.render(library.type as Component, library.props);
+  };
+  const skeletons = (tree: Element) => elements(tree).filter((element) => String(element.props.className ?? "").includes("skeleton")).length;
+  let answer!: (response: Response) => void;
+  const render = await open(() => new Promise((resolve) => { answer = resolve; }));
+  render();
+  let tree = render();
+  assert.equal(skeletons(tree), 3);
+  assert.match(content(tree), /Memuat daftar presentasi/);
+  assert.doesNotMatch(content(tree), /\d+\s+presentasi|Belum ada presentasi tersimpan/);
+  answer(Response.json({ success: true, projects: [] }));
+  await flush(); await flush();
+  tree = render();
+  assert.equal(skeletons(tree), 0);
+  assert.match(content(tree), /0\s+presentasi[\s\S]*Belum ada presentasi tersimpan/);
+
+  const replies = [Response.json({ success: false, error: "Server sibuk." }, { status: 503 }), Response.json({ success: true, projects: [{ id: "p1", title: "Tugas akhir", revision: 1, updatedAt: "2026-11-06T00:00:00Z" }] })];
+  const failing = await open(async () => replies.shift()!);
+  failing(); await flush(); await flush();
+  tree = failing();
+  assert.equal(skeletons(tree), 0);
+  assert.match(content(tree), /Server sibuk\.[\s\S]*belum dapat dimuat/);
+  assert.doesNotMatch(content(tree), /Belum ada presentasi tersimpan|0\s+presentasi/);
+  await invoke(button(tree, "Muat ulang daftar"), "onClick");
+  await flush(); await flush();
+  tree = failing();
+  assert.match(content(tree), /1\s+presentasi[\s\S]*Tugas akhir/);
+});
+
 test("signed-out presentation uses the same plain heading and requires login without AI calls", async (t) => {
   const hooks = hooksFixture({ click() {} });
   t.after(hooks.cleanup);

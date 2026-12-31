@@ -149,6 +149,39 @@
   display: grid;
   place-items: center;
 }
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skeleton i {
+  display: block;
+  height: 14px;
+  width: 70%;
+  border-radius: 8px;
+  background: #e8ecf4;
+  animation: skeletonPulse 1.4s ease-in-out infinite;
+}
+.skeleton i:first-child {
+  width: 50px;
+  height: 56px;
+  border-radius: 12px;
+}
+.skeleton i:last-child {
+  width: 35%;
+  height: 10px;
+}
+@keyframes skeletonPulse { 50% { opacity: .45; } }
+.landing .textAction {
+  border: 0;
+  background: none;
+  padding: 4px;
+  color: var(--primary);
+  font-weight: 700;
+}
 .empty {
   padding: 22px 0;
   color: var(--muted);
@@ -1488,6 +1521,9 @@
   }
 }
 @media(prefers-reduced-motion:reduce) {
+  .skeleton i {
+    animation: none;
+  }
   .templateGrid button,.thumb {
     transition: none;
   }

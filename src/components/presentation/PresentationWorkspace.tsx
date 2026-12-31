@@ -89,14 +89,16 @@ export default function PresentationWorkspace() {
 }
 
 function PresentationLibrary({ owner }: { owner: string }) {
-  const [projects, setProjects] = useState<Summary[]>([]);
+  /** null: daftar belum diketahui (masih dimuat atau gagal dimuat), berbeda dari daftar yang memang kosong. */
+  const [projects, setProjects] = useState<Summary[] | null>(null);
+  const [listFailed, setListFailed] = useState(false);
   const [project, setProject] = useState<Project | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const creating = useRef(false);
   useEffect(() => {
     const controller = new AbortController();
-    api<{ projects: Summary[] }>("/api/presentasi", undefined, "GET", controller.signal).then((data) => setProjects(data.projects)).catch((e) => { if (!controller.signal.aborted) setError(getErrorMessage(e)); });
+    api<{ projects: Summary[] }>("/api/presentasi", undefined, "GET", controller.signal).then((data) => setProjects(data.projects)).catch((e) => { if (!controller.signal.aborted) { setListFailed(true); setError(getErrorMessage(e)); } });
     return () => controller.abort();
   }, [owner]);
   // Tautan dari Laporan: /presentasi?proyek=<id> membuka proyek yang baru dibuat.
@@ -119,17 +121,25 @@ function PresentationLibrary({ owner }: { owner: string }) {
     finally { creating.current = false; setBusy(false); }
   }
 
+  async function refresh() {
+    setListFailed(false); setError("");
+    try { setProjects((await api<{ projects: Summary[] }>("/api/presentasi")).projects); }
+    catch (e) { setListFailed(true); setError(getErrorMessage(e)); }
+  }
+
   async function close() {
     setProject(null);
-    try { setProjects((await api<{ projects: Summary[] }>("/api/presentasi")).projects); }
-    catch (e) { setError(getErrorMessage(e)); }
+    await refresh();
   }
   if (project) return <DeckEditor key={project.id} initial={project} onClose={close} />;
   return <main className={styles.landing}>
     <GuidedTour id="presentasi" steps={PRESENTASI_TOUR} />
     <header className={styles.simpleHero}><div className={styles.heroIcon}><Presentation size={30} aria-hidden="true" /></div><p className={styles.kicker}>PRESENTASI AI</p><h1>Buat presentasi dengan AI</h1><p>Lampirkan dokumen atau mulai dari laporan Anda, lalu diskusikan kebutuhannya dengan AI. AI menyusun isi dan desain slide, dan hasilnya dapat diedit serta diunduh sebagai PowerPoint.</p><div className={styles.featureList}><span>Desain slide beragam</span><span>Teks dan gambar dapat diedit</span><span>Unduh PPTX</span></div><button data-tour="ppt-mulai" className={styles.uploadStart} disabled={busy} onClick={() => void create()}><Plus size={26} /><strong>Buat presentasi</strong><span>Diskusikan kebutuhan dengan AI, lampirkan dokumen, atau mulai dari Laporan Anda</span></button><small>Setiap pesan ke AI dan setiap gambar yang Anda setujui menggunakan kuota AI akun Anda.</small></header>
     {error && <p role="alert" className={styles.error}>{error}</p>}
-    <section><div className={styles.sectionHeading}><h2>Presentasi tersimpan</h2><span>{projects.length} presentasi</span></div><div className={styles.projects}>{projects.map((item) => <button className={styles.project} key={item.id} disabled={busy} onClick={async () => { setBusy(true); setError(""); try { setProject((await api<{ project: Project }>(`/api/presentasi/${item.id}`)).project); } catch (e) { setError(getErrorMessage(e)); } finally { setBusy(false); } }}><span className={styles.projectMark}><Presentation size={24} aria-hidden="true" /></span><strong>{item.title}</strong><span>{new Date(item.updatedAt).toLocaleDateString("id-ID")}</span></button>)}{!projects.length && <p className={styles.empty}>Belum ada presentasi tersimpan. Pilih Buat presentasi untuk memulai.</p>}</div></section>
+    <section><div className={styles.sectionHeading}><h2>Presentasi tersimpan</h2>{projects && <span>{projects.length} presentasi</span>}</div><div className={styles.projects} aria-busy={!projects && !listFailed}>{!projects && !listFailed && <>
+      <span className={styles.srOnly} role="status">Memuat daftar presentasi...</span>
+      {[0, 1, 2].map((n) => <div key={n} className={`${styles.project} ${styles.skeleton}`} aria-hidden="true"><i /><i /><i /></div>)}
+    </>}{!projects && listFailed && <p className={styles.empty}>Daftar presentasi belum dapat dimuat. <button className={styles.textAction} onClick={() => void refresh()}>Muat ulang daftar</button></p>}{projects?.map((item) => <button className={styles.project} key={item.id} disabled={busy} onClick={async () => { setBusy(true); setError(""); try { setProject((await api<{ project: Project }>(`/api/presentasi/${item.id}`)).project); } catch (e) { setError(getErrorMessage(e)); } finally { setBusy(false); } }}><span className={styles.projectMark}><Presentation size={24} aria-hidden="true" /></span><strong>{item.title}</strong><span>{new Date(item.updatedAt).toLocaleDateString("id-ID")}</span></button>)}{projects?.length === 0 && <p className={styles.empty}>Belum ada presentasi tersimpan. Pilih Buat presentasi untuk memulai.</p>}</div></section>
   </main>;
 }
 
