@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ANIMATION_PRESETS, deckSchema, SLIDE_MOTIONS, type PresentationDeck, type PresentationSlide } from "@/lib/presentation/model";
 import { deckDesignSchema } from "@/lib/presentation/model";
 import { STYLE_EXAMPLES } from "@/lib/presentation/design";
+import { withoutArt } from "@/lib/presentation/image-layout";
 
 export const revisionSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER - 1);
 export const generateSchema = z.object({
@@ -178,6 +179,9 @@ function withUserPositions(slide: PresentationSlide, original?: PresentationSlid
   return { ...rest, ...(kept?.length ? { adjustments: kept } : {}) };
 }
 
+/** Permintaan eksplisit menghapus gambar tetap berlaku walau tampilan lain diminta dipertahankan. */
+const REMOVE_IMAGE = /\b(hapus|hilangkan|buang|copot|lepas|tanpa)(kan)?\b[^.;\n]{0,40}\b(gambar|foto|ilustrasi|logo)/i;
+
 /** Model output is never authority for locks, scope, identity or preserve mode. */
 export function enforceAiDeck(current: PresentationDeck, output: unknown, operation: RunOperation, evidenceText = ""): PresentationDeck {
   const parsed = deckSchema.safeParse(output);
@@ -237,9 +241,11 @@ export function enforceAiDeck(current: PresentationDeck, output: unknown, operat
     revised.layout = original.layout;
     if (original.visual) revised.visual = original.visual;
     else delete revised.visual;
-    if (original.art) revised.art = original.art;
+    const removesArt = !!original.art && !proposed.slides[index].art && REMOVE_IMAGE.test(operation.instruction);
+    if (original.art && !removesArt) revised.art = original.art;
     else delete revised.art;
-    if (original.adjustments) revised.adjustments = original.adjustments;
+    if (removesArt) revised = { ...withoutArt(original), ...content(revised) };
+    else if (original.adjustments) revised.adjustments = original.adjustments;
     else delete revised.adjustments;
   }
   if (operation.preserve !== "content" && !equal(content(original), content(revised)) && !operation.instruction.includes(revised.source)) revised.source = "";

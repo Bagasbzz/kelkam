@@ -8,6 +8,12 @@
 /** Penanda judul gambar yang diduga logo kampus; logo dipakai di desain, bukan sebagai gambar isi. */
 export const LOGO_MARKER = "(kemungkinan logo kampus)";
 
+/** Judul gambar yang menunjukkan logo atau lambang, bukan isi. "Gambar 3.4 Desain logo ..." tetap gambar isi. */
+export function isLogoTitle(title: string) {
+  if (title.includes(LOGO_MARKER)) return true;
+  return !/^(gambar|gbr\.?|figure|fig\.?|tabel|table)\s*\d+[.\-]\d/i.test(title) && /(^|[^a-z])(logo|lambang)([^a-z]|$)/i.test(title.replace(/\s*\(?dari [^)]*\)?\s*$/i, ""));
+}
+
 export interface DocumentFigure { fileId: string; title: string }
 
 interface FigureSources {
@@ -20,12 +26,23 @@ export function documentFigures(state: FigureSources): DocumentFigure[] {
   const out: DocumentFigure[] = [];
   const seen = new Set<string>();
   const add = (fileId: string, title: string) => { if (!seen.has(fileId)) { seen.add(fileId); out.push({ fileId, title }); } };
-  for (const figure of state.source?.figures ?? []) if (!figure.title.includes(LOGO_MARKER)) add(figure.fileId, figure.title);
+  for (const figure of state.source?.figures ?? []) if (!isLogoTitle(figure.title)) add(figure.fileId, figure.title);
   for (const material of state.materials ?? []) {
-    if (/\.(png|jpe?g)$/i.test(material.fileName)) add(material.fileId, material.title);
-    for (const image of material.images ?? []) if (!image.logo) add(image.fileId, image.title);
+    if (/\.(png|jpe?g)$/i.test(material.fileName) && !isLogoTitle(material.title)) add(material.fileId, material.title);
+    for (const image of material.images ?? []) if (!image.logo && !isLogoTitle(image.title)) add(image.fileId, image.title);
   }
   return out;
+}
+
+/** Logo di bahan dan laporan. Logo hanya dipasang kecil lewat design.logo, tidak pernah sebagai gambar slide. */
+export function logoFileIds(state: FigureSources): string[] {
+  return [...new Set([
+    ...(state.materials ?? []).flatMap((item) => [
+      ...(item.images ?? []).filter((image) => image.logo || isLogoTitle(image.title)).map((image) => image.fileId),
+      ...(/\.(png|jpe?g)$/i.test(item.fileName) && isLogoTitle(item.title) ? [item.fileId] : []),
+    ]),
+    ...(state.source?.figures ?? []).filter((figure) => isLogoTitle(figure.title)).map((figure) => figure.fileId),
+  ])];
 }
 
 /** Keterangan gambar tanpa nama file asal: "Gambar 3.2 Activity Diagram Login (dari x.docx)" → "Gambar 3.2 Activity Diagram Login". */

@@ -9,10 +9,10 @@
 import { randomUUID } from "node:crypto";
 import type { PresentationSlide } from "@/lib/presentation/model";
 import { SHOWS_ART } from "@/lib/presentation/image-layout";
-import { documentFigures, figureDisplayCaption, figureSlideTitle, type DocumentFigure } from "@/lib/presentation/document-figures";
+import { documentFigures, figureDisplayCaption, figureSlideTitle, logoFileIds, type DocumentFigure } from "@/lib/presentation/document-figures";
 import { MAX_CHAT_SLIDES } from "./state";
 
-export { documentFigures, type DocumentFigure };
+export { documentFigures, logoFileIds, type DocumentFigure };
 
 /** Batas aset gambar per deck adalah 12 (`MAX_ART_ASSETS` di art.ts); satu disisakan untuk logo kampus. */
 const FIGURE_ASSET_LIMIT = 11;

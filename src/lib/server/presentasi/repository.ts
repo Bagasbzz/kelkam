@@ -5,6 +5,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
 import { deckSchema, slideSchema, type PresentationDeck, type PresentationSlide, type PresentationTheme } from "@/lib/presentation/model";
 import { assertRevision, enforceAiDeck, generateSchema, reviseSchema, chatTurnSchema, nextEnvelope, PresentationError, projectPayload, readEnvelope, planInputSchema, MAX_CHAT_CONTENT, MAX_CHAT_MESSAGES, MAX_CHAT_SLIDES, MAX_PRESENTATION_MATERIALS, type PresentationChatMessage, type PresentationEnvelope, type PresentationPlanInput, type RunOperation } from "./state";
+import { IMAGE_LAYOUTS, withoutArt } from "@/lib/presentation/image-layout";
 import { splitCrowdedFigures } from "@/lib/presentation/split-slides";
 import { fitArtLayouts, releasedArtNote, releaseInvalidArt, validatePresentationArt } from "./art";
 import { STYLE_EXAMPLES } from "@/lib/presentation/design";
@@ -13,7 +14,7 @@ import { saveUpload } from "@/lib/storage/upload";
 import { svgToPngServer } from "@/lib/server/laporan/svg-raster";
 import { stripDashes } from "@/lib/ai/client";
 import { extractMaterialImages, LOGO_MARKER } from "./material-images";
-import { documentFigures, keepFiguresWhole, placeApprovedFigures } from "./figures";
+import { documentFigures, keepFiguresWhole, logoFileIds, placeApprovedFigures } from "./figures";
 
 type Transaction = Prisma.TransactionClient;
 
@@ -34,8 +35,7 @@ async function profileLogo(ownerId: string): Promise<string | null> {
 
 /** Logo candidate found in the attached documents (first one wins). */
 export function detectedLogo(state: PresentationEnvelope): string | undefined {
-  return (state.materials ?? []).flatMap((item) => item.images ?? []).find((image) => image.logo)?.fileId
-    ?? (state.source?.figures ?? []).find((item) => item.title.includes(LOGO_MARKER))?.fileId;
+  return logoFileIds(state)[0];
 }
 
 async function lockedProject(tx: Transaction, ownerId: string, projectId: string) {
@@ -513,6 +513,11 @@ export async function commitPresentationRun(ownerId: string, projectId: string, 
         return { ...slide, visual: { motif: slide.visual.motif, background: slide.visual.background } };
       });
     }
+    // Gambar yang dihapus AI tidak boleh meninggalkan bingkai foto kosong.
+    deck = { ...deck, slides: deck.slides.map((slide) => !slide.locked && !slide.art && IMAGE_LAYOUTS.has(slide.layout) && state.deck.slides.find((item) => item.id === slide.id)?.art ? withoutArt(slide) : slide) };
+    // Logo hanya tampil kecil lewat design.logo; sebagai gambar slide logo membesar memenuhi sampul.
+    const logos = new Set([...logoFileIds(state), ...(ownLogo ? [ownLogo] : [])]);
+    deck = { ...deck, slides: deck.slides.map((slide) => slide.art && logos.has(slide.art.fileId) && !slide.locked && (operation.operation !== "revise" || slide.id === operation.slideId) ? withoutArt(slide) : slide) };
     // The campus logo from the attached document is used even when the AI did not pick it; otherwise the profile logo.
     const logo = detectedLogo(state) ?? ownLogo ?? undefined;
     if (deck.design && !deck.design.logo && logo) deck = { ...deck, design: { ...deck.design, logo } };

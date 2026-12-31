@@ -8,7 +8,7 @@ import { slideSchema } from "@/lib/presentation/model";
 import { isAgentStateMessage, type AgentStateBlock, type AgentToolContext, type Msg } from "@/lib/server/agent-runs/engine";
 import { MATERIAL_TOOL_DEFS, MATERIAL_TOOL_IMPL, type MaterialRef } from "@/lib/server/laporan/material-tools";
 import { appendDraftSlides, MAX_DRAFT_BATCH, readLinkedReport, readPresentationState, savePresentationPlan } from "./repository";
-import { documentFigures } from "./figures";
+import { documentFigures, logoFileIds } from "./figures";
 import { MAX_CHAT_SLIDES, planInputSchema, PresentationError, type PresentationEnvelope } from "./state";
 
 type Tool = OpenAI.Chat.Completions.ChatCompletionTool;
@@ -210,7 +210,7 @@ export function chatSystemPrompt(input: {
     `FORMAT SLIDE. Kirim slide lewat writeSlides (judul deck di title pada panggilan pertama). Jangan memakai commit_deck pada percakapan ini. Pakai layout berikut dan variasikan ritmenya (hindari layout sama berturut-turut):\n- ${LAYOUT_GUIDE}\n Judul maksimum 120, eyebrow 60 (kosongkan eyebrow di semua slide kecuali cover dan section: label kecil di atas judul adalah ciri PPT buatan AI), body maksimum 4 string masing-masing maksimum 220, notes ringkas sekitar 300 sampai 500 karakter (batas 2000), source maksimum 350. Semua ID slide adalah UUID baru, kecuali slide yang sudah ada; untuk revisi, pertahankan slide yang tidak berubah dengan keepSlideIds alih-alih menulis ulang. Tidak ada HTML, URL, atau field tambahan. Slide.visual opsional {motif: network|campus|botanical|megaphone|orbit|none, background: solid|halftone|grid|spotlight}; jangan mengisi visual.motion karena animasi diatur untuk seluruh deck lewat setPlan.animation. Jangan membuat koordinat atau adjustments pada slide baru; pertahankan persis pada slide lama dan slide terkunci.`,
     "TANDA BACA. Jangan pernah memakai em dash (—) atau en dash (–) di judul, isi, catatan, maupun jawaban chat; itu ciri khas teks AI. Pakai koma, titik dua, titik, atau tanda kurung.",
     "GAMBAR DARI DOKUMEN. Status 'Gambar dari dokumen' berisi gambar yang ada di laporan atau bahan pengguna (activity diagram, use case, flowchart, ERD, tabel, tangkapan layar, foto). Bila daftar itu tidak kosong dan pengguna belum menjawab, TANYAKAN dulu lewat askUser apakah ingin dimasukkan ke slide: sebut judul gambarnya (paling banyak 8, sisanya diringkas) dan beri pilihan seperti \"Masukkan semua\", \"Hanya yang saya sebut\", \"Tanpa gambar dari dokumen\". Boleh digabung dengan pertanyaan lain dalam satu giliran. Lalu isi setPlan.figures dengan fileId yang disetujui (maksimum 10; [] bila pengguna menolak); setPlan ditolak bila figures belum diisi. Pasang setiap gambar yang disetujui di slide yang membahas isinya, satu gambar per slide: diagram, flowchart, dan tabel memakai layout figure (body[0] keterangan sama dengan judul gambar tanpa nama file, misalnya \"Gambar 3.2 Activity diagram login\"; body[1..2] penjelasan singkat bila perlu); foto dan tangkapan layar boleh memakai photo atau bullets. art.role selalu cutout agar gambar tampil utuh, tidak dipotong. Gambar yang disetujui tetapi belum dipasang ditambahkan server sebagai slide figure sebelum penutup.",
-    "GAMBAR AI. Anda tidak membuat gambar sendiri. Slide.art {fileId, role: hero|background|cutout, alt} hanya boleh memakai fileId dari daftar 'Gambar dari dokumen' atau 'Gambar tersedia'. Untuk slide yang paling terbantu ilustrasi (pembuka, konsep utama, penutup), usulkan 2 sampai 5 gambar baru di setPlan.images (slide, prompt, role). Selalu sertakan satu usulan untuk slide 1 (sampul). Gambar sampul dan dua usulan pertama dibuat otomatis setelah pengguna memakai hasil, sisanya dari panel Rencana; sebutkan itu di jawaban akhir. Bila 'Gambar tersedia' memuat logo kampus (judul berisi 'kemungkinan logo kampus'), isi setPlan.design.logo dengan fileId itu. Prompt gambar menjelaskan objek dan suasana, tanpa teks di dalam gambar. Jangan mengarang fileId.",
+    "GAMBAR AI. Anda tidak membuat gambar sendiri. Slide.art {fileId, role: hero|background|cutout, alt} hanya boleh memakai fileId dari daftar 'Gambar dari dokumen' atau 'Gambar tersedia'. Untuk slide yang paling terbantu ilustrasi (pembuka, konsep utama, penutup), usulkan 2 sampai 5 gambar baru di setPlan.images (slide, prompt, role). Selalu sertakan satu usulan untuk slide 1 (sampul). Gambar sampul dan dua usulan pertama dibuat otomatis setelah pengguna memakai hasil, sisanya dari panel Rencana; sebutkan itu di jawaban akhir. Logo kampus hanya untuk setPlan.design.logo dan tampil kecil di sampul; jangan pernah memakainya sebagai art. Untuk menghapus gambar dari slide, termasuk sampul, kirim ulang slide itu lewat writeSlides dengan id yang sama tanpa field art; jangan memakai keepSlideIds untuk slide itu dan jangan mengusulkan gambar pengganti kecuali diminta. Prompt gambar menjelaskan objek dan suasana, tanpa teks di dalam gambar. Jangan mengarang fileId.",
     isFresh(state)
       ? "PROYEK BARU. Deck saat ini hanya sampul sementara agar editor valid. Jangan pakai isinya; susun deck baru dengan judul sesuai topik pengguna."
       : "PROYEK BERJALAN. Deck saat ini adalah hasil yang sudah dipakai pengguna. Untuk permintaan revisi, ubah seperlunya dan pertahankan bagian yang tidak diminta berubah.",
@@ -250,12 +250,13 @@ export function chatStateBlocks(input: {
 function figureBlock(state: PresentationEnvelope, availableArt: { fileId: string; title: string }[], wrap: (label: string, content: unknown, maxChars: number) => string) {
   const figures = documentFigures(state);
   const ids = new Set(figures.map((figure) => figure.fileId));
-  const other = availableArt.filter((item) => !ids.has(item.fileId));
+  const logos = new Set(logoFileIds(state));
+  const other = availableArt.filter((item) => !ids.has(item.fileId) && !logos.has(item.fileId));
   const approved = state.plan?.figures;
   const status = !figures.length ? "Gambar dari dokumen: tidak ada."
     : approved === undefined ? `${wrap("Gambar dari dokumen", figures, 12000)}\nBELUM DITANYAKAN: tanyakan ke pengguna gambar mana yang dimasukkan ke slide sebelum setPlan.`
     : `${wrap("Gambar dari dokumen", figures, 12000)}\nDisetujui pengguna (setPlan.figures): ${approved.length ? approved.join(", ") : "tidak ada (pengguna menolak)"}.`;
-  return `${status}\n\n${wrap("Gambar tersedia", other, 8000)}`;
+  return `${status}\n\n${wrap("Gambar tersedia", other, 8000)}\n\nLogo kampus (hanya untuk setPlan.design.logo, jangan dipakai sebagai art slide): ${logos.size ? [...logos].join(", ") : "tidak ada"}.`;
 }
 
 export { readPresentationState };
