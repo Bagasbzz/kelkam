@@ -11,7 +11,7 @@
 import { contrast, luminance, mix, readableOn } from "./color";
 import { noDash, splitLabel } from "./content";
 import { builtinFileId, type BuiltinAsset } from "./assets";
-import { applyAdjustments, fitText, SLIDE_HEIGHT as H, SLIDE_WIDTH as W, textWidth, type Bounds, type BuildTag, type ShapeElement, type SlideElement, type SlideScene, type TextElement } from "./layout";
+import { applyAdjustments, fitText, fontLeading, SLIDE_HEIGHT as H, SLIDE_WIDTH as W, textWidth, wrapText, type Bounds, type BuildTag, type ShapeElement, type SlideElement, type SlideScene, type TextElement } from "./layout";
 import { FONT_PAIRS, inspectSlide, type DeckDesign, type KitId, type PresentationFont, type PresentationSlide, type SlideEditTarget } from "./model";
 import { captionAndPoints } from "./image-layout";
 import * as S from "./kit-shapes";
@@ -182,14 +182,19 @@ export class KitCtx {
 // Spesifikasi kit
 // ---------------------------------------------------------------------------
 
-interface CardStyle { inner: Bounds; label: string; text: string }
+interface CardStyle {
+  inner: Bounds; label: string; text: string;
+  /** Isi tidak boleh mulai di atas garis ini (mis. bawah kapsul judul kartu). */
+  textTop?: number;
+}
 interface KitSpec {
   /** Latar + dekorasi; mengembalikan area aman untuk isi. */
   page(c: KitCtx, role: Role): Bounds;
   /** Judul slide isi di dalam area aman; mengembalikan batas bawah judul. */
   heading(c: KitCtx, area: Bounds, align?: Align): number;
   /** `plain`: kartu tanpa tab/nomor bawaan (agenda, alur, angka) karena komposisi sudah memberi nomor sendiri. */
-  card(c: KitCtx, b: Bounds, i: number, kind?: "label" | "plain"): CardStyle;
+  /** `labelH`: tinggi judul kartu yang sudah dihitung, supaya wadah judul mengikuti jumlah barisnya. */
+  card(c: KitCtx, b: Bounds, i: number, kind?: "label" | "plain", labelH?: number): CardStyle;
   frame(c: KitCtx, b: Bounds): S.Pts | "ellipse";
   cover(c: KitCtx, closing: boolean): void;
   section(c: KitCtx): void;
@@ -572,7 +577,7 @@ const penelitian: KitSpec = {
     const title = c.title({ x: a.x, y: a.y, w: Math.max(a.w * 0.6, Math.min(a.w, 6.4)), h: 1.6 }, 40, { color: c.t.primary, upper: true });
     return title ? title.y + c.linesHeight(title) + 0.3 : a.y + 1.2;
   },
-  card(c, b, _i, kind = "label") {
+  card(c, b, _i, kind = "label", labelH = 0) {
     const { t } = c;
     if (kind === "plain" || b.h < 1.6) {
       c.shape("polygon", b.x, b.y, b.w, b.h, t.primary, { points: S.roundRect(b.w, b.h, Math.min(0.35, b.h / 2)), gradient: { to: t.accent, angle: 90 } });
@@ -580,8 +585,10 @@ const penelitian: KitSpec = {
     }
     c.shape("polygon", b.x, b.y + 0.2, b.w, b.h - 0.2, t.primary, { points: S.roundRect(b.w, b.h - 0.2, 0.35), gradient: { to: t.accent, angle: 90 } });
     // Tab kapsul yang menumpang di tepi atas kartu; label poin ditulis di dalamnya.
-    c.shape("polygon", b.x + 0.2, b.y, b.w - 0.4, 0.46, "FFFFFF", { points: S.roundRect(b.w - 0.4, 0.46, 0.23), lineColor: t.primary, lineWidth: 1.5 });
-    return { inner: { x: b.x + 0.3, y: b.y + 0.06, w: b.w - 0.6, h: b.h - 0.3 }, label: t.primary, text: "FFFFFF" };
+    // Tinggi kapsul mengikuti jumlah baris label: baris kedua dulu jatuh di atas kartu dengan warna yang sama.
+    const tab = Math.max(0.46, labelH + 0.16);
+    c.shape("polygon", b.x + 0.2, b.y, b.w - 0.4, tab, "FFFFFF", { points: S.roundRect(b.w - 0.4, tab, 0.23), lineColor: t.primary, lineWidth: 1.5 });
+    return { inner: { x: b.x + 0.35, y: b.y + 0.08, w: b.w - 0.7, h: b.h - 0.3 }, label: t.primary, text: "FFFFFF", textTop: b.y + tab + 0.14 };
   },
   frame(_c, b) { return S.roundRect(b.w, b.h, 0.45); },
   cover(c, closing) {
@@ -736,37 +743,68 @@ function wordFitSize(text: string, width: number, size: number, font: Presentati
   return longest > width ? Math.max(11, Math.floor(size * width / longest)) : size;
 }
 
+/** Ukuran terkecil judul kartu sebelum dipecah menjadi beberapa baris. */
+export const MIN_LABEL_PT = 14;
+
+/**
+ * Ukuran judul kartu yang sama untuk satu baris kartu. Huruf dikecilkan agar semua judul muat satu baris (tidak lebih
+ * kecil dari isi kartu); bila belum muat, judul dipecah menjadi dua baris dengan huruf sebesar mungkin, minimal 14 pt.
+ * Judul yang tetap tidak muat dua baris di kartu sempit ditulis utuh dengan baris tambahan, tidak pernah dipotong.
+ */
+function labelSize(c: KitCtx, items: readonly number[], width: number, sizes: CardSizes) {
+  const { heading: font, headingBold: bold } = c.t;
+  const labels = items.map((i) => splitLabel(c.slide.body[i] ?? "").label).filter(Boolean);
+  const words = Math.min(sizes.label, ...labels.map((label) => wordFitSize(label, width, sizes.label, font, bold)));
+  const single = Math.max(MIN_LABEL_PT, sizes.text);
+  for (let s = sizes.label; s >= single; s--) if (labels.every((label) => textWidth(label, s, font, bold) <= width)) return s;
+  for (let s = words; s >= MIN_LABEL_PT; s--) if (labels.every((label) => wrapText(label, width, s, font, bold).length <= 2)) return s;
+  return Math.min(words, single);
+}
+
+/** Tinggi judul kartu pada ukuran tertentu (semua barisnya). */
+const labelHeight = (c: KitCtx, label: string, width: number, size: number) =>
+  wrapText(label, width, size, c.t.heading, c.t.headingBold).length * size / 72 * 1.05 * fontLeading(c.t.heading);
+
 /** Tinggi isi kartu (label + teks) pada lebar tertentu, untuk menyamakan tinggi kartu satu baris dengan isinya. */
 function contentHeight(c: KitCtx, i: number, width: number, sizes: CardSizes) {
   const { label, text } = splitLabel(c.slide.body[i] ?? "");
   const t = c.t;
   const big = { x: 0, y: 0, w: width, h: 50 };
-  const labelSize = label ? wordFitSize(label, width, sizes.label, t.heading, t.headingBold) : sizes.label;
-  const labelH = label ? fitText(label, big, labelSize, t.heading, 1.05, 9, t.headingBold).lines.length * labelSize / 72 * 1.05 + 0.15 : 0;
+  const labelH = label ? labelHeight(c, label, width, sizes.label) + 0.15 : 0;
   return labelH + fitText(text, big, sizes.text, t.body, 1.25).lines.length * sizes.text / 72 * 1.25;
+}
+
+/** Ruang isi kartu (kartu setinggi 3 inci) berbeda tiap template: diukur dari kartu percobaan yang tidak ikut digambar. */
+function cardInner(c: KitCtx, kit: KitSpec, width: number, kind: "label" | "plain") {
+  const drawn = c.els.length;
+  const { inner } = kit.card(c, { x: 0, y: 0, w: width, h: 3 }, 0, kind);
+  c.els.length = drawn;
+  return inner;
 }
 
 /** Kartu kit berisi label (huruf judul) dan teks poin; label "Label: isi" dipisah agar terbaca sebagai judul kecil. */
 function cardLabelText(c: KitCtx, kit: KitSpec, b: Bounds, i: number, sizes: CardSizes, align: Align = "left", kind: "label" | "plain" = "label") {
-  const style = kit.card(c, b, i, kind);
   const { label } = splitLabel(c.slide.body[i] ?? "");
   const t = c.t;
+  const labelH = label ? labelHeight(c, label, cardInner(c, kit, b.w, kind).w, sizes.label) : 0;
+  const style = kit.card(c, b, i, kind, labelH);
   let y = style.inner.y;
   if (label) {
-    const size = wordFitSize(label, style.inner.w, sizes.label, t.heading, t.headingBold);
-    const element = c.text(label, { x: style.inner.x, y, w: style.inner.w, h: 1.0 }, size, { fontFace: t.heading, bold: t.headingBold, color: style.label, align, lineHeight: 1.05 });
-    y += element ? c.linesHeight(element) + 0.15 : 0.6;
+    c.text(label, { x: style.inner.x, y, w: style.inner.w, h: labelH + 0.06 }, sizes.label, { fontFace: t.heading, bold: t.headingBold, color: style.label, align, lineHeight: 1.05 });
+    y = Math.max(y + labelH + 0.15, style.textTop ?? 0);
   }
   c.bodyContent(i, { x: style.inner.x, y, w: style.inner.w, h: style.inner.y + style.inner.h - y }, sizes.text, { color: style.text, align });
 }
 
 /** Satu baris kartu dengan tinggi mengikuti isi terpanjang (tidak lagi kartu tinggi kosong), dipusatkan di ruang tersisa. */
-function cardRow(c: KitCtx, kit: KitSpec, items: number[], area: Bounds, top: number, sizes: CardSizes, options: { align?: Align; kind?: "label" | "plain"; pad?: number; bottom?: number } = {}) {
+function cardRow(c: KitCtx, kit: KitSpec, items: number[], area: Bounds, top: number, base: CardSizes, options: { align?: Align; kind?: "label" | "plain"; pad?: number; bottom?: number } = {}) {
   const gap = 0.35, n = Math.max(items.length, 1);
   const w = (area.w - gap * (n - 1)) / n;
-  const pad = options.pad ?? 1.0;
   const room = (options.bottom ?? area.y + area.h) - top;
-  const need = Math.max(...items.map((i) => contentHeight(c, i, w - 0.6, sizes))) + pad;
+  const inner = cardInner(c, kit, w, options.kind ?? "label");
+  const innerW = inner.w, pad = Math.max(options.pad ?? 1.0, 3 - inner.h + 0.2);
+  const sizes = { ...base, label: labelSize(c, items, innerW, base) };
+  const need = Math.max(...items.map((i) => contentHeight(c, i, innerW, sizes))) + pad;
   const h = Math.min(room, Math.max(need, Math.min(room, 1.9)));
   const y = top + Math.max(0, (room - h) * 0.35);
   items.forEach((i, k) => c.tag(bodyTag(i), () => cardLabelText(c, kit, { x: area.x + k * (w + gap), y, w, h }, i, sizes, options.align, options.kind)));
@@ -788,11 +826,9 @@ function cardStack(c: KitCtx, kit: KitSpec, items: number[], area: Bounds, top: 
   if (!items.length) return;
   const gap = 0.18, room = area.y + area.h - top;
   const each = (room - gap * (items.length - 1)) / items.length;
-  // Ruang tepi kartu berbeda tiap template: diukur dari kartu percobaan yang tidak ikut digambar.
-  const drawn = c.els.length;
-  const { inner } = kit.card(c, { x: 0, y: 0, w: area.w, h: 3 }, 0, "plain");
-  c.els.length = drawn;
+  const inner = cardInner(c, kit, area.w, "plain");
   const fit = [{ label: 18, text: 16 }, { label: 17, text: 15 }, { label: 16, text: 14 }]
+    .map((sizes) => ({ ...sizes, label: labelSize(c, items, inner.w, sizes) }))
     .map((sizes) => ({ sizes, need: Math.max(...items.map((i) => contentHeight(c, i, inner.w, sizes))) * 1.17 + 3 - inner.h + 0.06 })).find((option) => option.need <= each);
   if (fit) {
     const { sizes, need } = fit;
@@ -890,7 +926,7 @@ export function layoutKitSlide(slide: PresentationSlide, design: DeckDesign, ind
         c.tag(bodyTag(i), () => {
           const style = kit.card(c, b, i, "plain");
           const { label } = splitLabel(value);
-          c.text(label || String(i + 1).padStart(2, "0"), { x: style.inner.x, y: style.inner.y + 0.05, w: style.inner.w, h: 1.25 }, 56, { fontFace: t.heading, bold: t.headingBold, color: style.label, lineHeight: 1, align: "center" });
+          c.text(label || String(i + 1).padStart(2, "0"), { x: style.inner.x, y: style.inner.y + 0.05, w: style.inner.w, h: 1.25 }, label ? wordFitSize(label, style.inner.w, 56, t.heading, t.headingBold) : 56, { fontFace: t.heading, bold: t.headingBold, color: style.label, lineHeight: 1, align: "center" });
           c.bodyContent(i, { x: style.inner.x, y: style.inner.y + 1.35, w: style.inner.w, h: style.inner.h - 1.35 }, 18, { color: style.text, align: "center" });
         });
       });
