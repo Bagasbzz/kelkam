@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db/prisma";
 import { AI_MODEL_DEFAULT } from "@/lib/ai/client";
 import { stableNonce, UNTRUSTED_DATA_NOTICE, wrapUntrusted } from "@/lib/ai/guard";
 import { deckSchema, slideSchema } from "@/lib/presentation/model";
-import { createAgentRun, type AgentDriver, type AgentRunRef, type AgentStateBlock, type Msg } from "@/lib/server/agent-runs/engine";
+import { createAgentRun, type AgentDriver, type AgentRunRef, type AgentStateBlock, type Msg, isContinueKeyword, reviveFailedRun } from "@/lib/server/agent-runs/engine";
 import { appendChatMessage, commitPresentationRun, finishDraftDeck, readDeckAuditRound, saveDeckAuditRound, getPresentation, parseRunOperation, readPresentationState, snapshotPresentation } from "./repository";
 import { PresentationError, type RunOperation } from "./state";
 import { listImageJobs } from "@/lib/server/image-jobs";
@@ -191,6 +191,14 @@ const HISTORY_TURNS = 14;
 export async function startPresentationChatRun(ownerId: string, projectId: string, input: { baseRevision: number; message: string }) {
   const project = await snapshotPresentation(ownerId, projectId, input.baseRevision);
   void project;
+  // "lanjut" setelah kegagalan: slide yang sudah ditulis ada di draft run itu, jadi teruskan run yang sama.
+  if (isContinueKeyword(input.message)) {
+    const revived = await reviveFailedRun(ownerId, "presentasi", projectId, (meta) => meta.operation === "chat" && meta.baseRevision === input.baseRevision && typeof meta.proposedRevision !== "number" && typeof meta.committedRevision !== "number");
+    if (revived) {
+      await appendChatMessage(ownerId, projectId, { role: "user", content: input.message, runId: revived.id });
+      return revived;
+    }
+  }
   const state = await readPresentationState(ownerId, projectId);
   const history: Msg[] = (state.chat?.messages ?? []).slice(-HISTORY_TURNS).map((item) => ({ role: item.role, content: item.content }));
   const operation: RunOperation = { operation: "chat", baseRevision: input.baseRevision, message: input.message };

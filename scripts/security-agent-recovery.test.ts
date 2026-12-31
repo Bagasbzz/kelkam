@@ -4,6 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import type { AgentDriver, AgentEvent, Msg } from "../src/lib/server/agent-runs/engine.ts";
+import { aiRequestBytes, estimateAiCharge, MAX_AI_REQUEST_BYTES } from "../src/lib/server/ai-budget.ts";
 import { providerFailureDiagnostic } from "../src/lib/server/agent-runs/provider-diagnostics.ts";
 
 // Execute the actual engine, replacing every application dependency before loading it.
@@ -12,6 +13,7 @@ const source = readFileSync(new URL("../src/lib/server/agent-runs/engine.ts", im
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 type Engine = typeof import("../src/lib/server/agent-runs/engine.ts");
 class OfflineBudgetError extends Error {}
+class OfflineTooLargeError extends OfflineBudgetError {}
 const call = (id: string, name = "write") => ({ id, type: "function" as const, function: { name, arguments: "{}" } });
 const answer = (content = "Complete") => ({ choices: [{ message: { content }, finish_reason: "stop" }] });
 const toolAnswer = (...ids: string[]) => ({ choices: [{ message: { content: "", tool_calls: ids.map((id) => call(id)) }, finish_reason: "tool_calls" }] });
@@ -116,7 +118,7 @@ function harness(overrides: Partial<Row> = {}) {
         sanitizePublicErrorText: (s: string) => s, toPublicAssistantMessage: (s: string) => s,
         toPublicErrorMessage: (error: unknown) => error instanceof Error ? error.message : String(error),
       };
-      if (id === "@/lib/server/ai-budget") return { AiBudgetError: OfflineBudgetError, MAX_AI_REQUEST_IMAGES: 8, runWithAiOwner: (_owner: string, _operation: string, work: () => unknown) => work() };
+      if (id === "@/lib/server/ai-budget") return { AiBudgetError: OfflineBudgetError, AiContextTooLargeError: OfflineTooLargeError, aiRequestBytes, MAX_AI_REQUEST_BYTES, MAX_AI_REQUEST_IMAGES: 8, runWithAiOwner: (_owner: string, _operation: string, work: () => unknown) => work() };
       if (id === "@/lib/server/maintenance") return { maintenanceBlocks: async () => false };
       if (id === "@/lib/server/laporan/assistant") return { laporanAgentDriver: driver };
       throw new Error(`Unexpected dependency: ${id}`);
@@ -507,4 +509,137 @@ test("outage on the final allowed step cannot trigger another summary or hide fa
   assert.equal(h.requests.length, 4);
   assert.equal(result.stepCount, 4);
   assert.equal(toolResults(h.row.messages).length, 1);
+});
+
+/** Gerbang asli: permintaan yang ditolak di produksi juga ditolak di tes. */
+const gate = (request: Record<string, unknown>) => {
+  try { estimateAiCharge({ ...request, model: "offline", max_tokens: 4000 }, "chat", "offline"); }
+  catch (error) { throw new OfflineTooLargeError((error as Error).message); }
+};
+
+test("riwayat 251 ribu karakter yang dulu lolos ringkasan tetapi ditolak gerbang kini diringkas otomatis", async () => {
+  const row = 'baris "kutipan"\n\tisi tabel\n'.repeat(500).slice(0, 13_900);
+  const ids = Array.from({ length: 17 }, (_, i) => `t${i}`);
+  const messages: Msg[] = [{ role: "user", content: "Susun laporan" }, ...ids.flatMap((id): Msg[] => [{ role: "assistant", content: "", tool_calls: [call(id)] }, { role: "tool", tool_call_id: id, content: JSON.stringify({ isi: row }) }])];
+  assert.ok(aiRequestBytes({ messages }) > MAX_AI_REQUEST_BYTES, "data uji harus melewati batas");
+  const h = harness({ messages });
+  h.hooks.complete = async (request) => { gate(request); assertCompleteProtocol((request.messages as Msg[]).slice(1)); return answer("Selesai"); };
+  assert.equal((await h.serve()).status, "done");
+  assert.equal(h.requests.length, 1);
+  const sent = h.requests[0].messages as Msg[];
+  assert.equal(sent[1].content, "Susun laporan");
+  assert.equal(String(sent.at(-1)?.content).length, String(messages.at(-1)?.content).length, "hasil tool terbaru tetap utuh");
+});
+
+test("permintaan ditolak karena ukuran (413 provider) diulang dengan konteks lebih kecil tanpa mengulang tool", async () => {
+  const messages: Msg[] = [{ role: "user", content: "kerjakan" }, ...["a", "b", "c", "d", "e"].flatMap((id): Msg[] => [{ role: "assistant", content: "", tool_calls: [call(id)] }, { role: "tool", tool_call_id: id, content: "x".repeat(10_000) }])];
+  const h = harness({ messages });
+  let executions = 0;
+  h.driver.runTool = async () => { executions++; return {}; };
+  h.hooks.complete = async (request) => {
+    if (aiRequestBytes(request) > 20_000) throw Object.assign(new Error("Request too large"), { status: 413 });
+    return answer("Selesai");
+  };
+  assert.equal((await h.serve()).status, "done");
+  assert.equal(executions, 0);
+  const sizes = h.requests.map((request) => aiRequestBytes(request));
+  assert.ok(sizes.length > 1 && sizes.every((size, i) => !i || size <= sizes[i - 1]), sizes.join(","));
+});
+
+test("permintaan yang tidak bisa dikecilkan lagi berhenti jelas, lalu bisa dilanjutkan dari langkah tersimpan", async () => {
+  const messages: Msg[] = [{ role: "user", content: "kerjakan" }, { role: "assistant", content: "", tool_calls: [call("a")] }, { role: "tool", tool_call_id: "a", content: '{"ok":true}' }];
+  const h = harness({ messages });
+  h.hooks.complete = async () => { throw Object.assign(new Error("Request too large"), { status: 413 }); };
+  const failed = await h.serve();
+  assert.equal(failed.status, "failed");
+  assert.ok(h.requests.length <= 6, "percobaan terbatas");
+  assert.match(String(failed.error), /Bahan terlalu banyak/);
+
+  assert.equal(await h.engine.reviveFailedRun("owner", "laporan", "session", () => false), null);
+  assert.equal((await h.engine.reviveFailedRun("owner", "laporan", "session"))?.status, "queued");
+  h.hooks.complete = async (request) => { assert.equal(toolResults(request.messages as Msg[])[0].content, '{"ok":true}'); return answer("Selesai"); };
+  const resumed = await h.serve();
+  assert.equal(resumed.status, "done");
+  assert.equal(resumed.error, null);
+  assert.equal(await h.engine.reviveFailedRun("owner", "laporan", "session"), null, "run selesai tidak dihidupkan lagi");
+});
+
+test("kata lanjut dan coba lagi dikenali sebagai permintaan meneruskan", () => {
+  const { engine } = harness();
+  for (const text of ["lanjut", "Coba lagi", "Coba lagi permintaan terakhir saya. Proses sebelumnya terhenti karena gangguan."]) assert.ok(engine.isContinueKeyword(text), text);
+  for (const text of ["coba lagi buat bab 2 lebih panjang", "lanjut ke bab 3"]) assert.ok(!engine.isContinueKeyword(text), text);
+});
+
+test("status lama yang sudah digantikan tidak dikirim ulang saat konteks diringkas", () => {
+  const { engine } = harness();
+  const state = (deck: string) => engine.buildStateMessage([], [{ key: "deck", text: deck }])!;
+  const messages: Msg[] = [state("lama ".repeat(40_000)), { role: "assistant", content: "ok" }, state("baru ".repeat(20_000)), { role: "user", content: "revisi slide 2" }];
+  const fitted = engine.fitMessages(messages, (list) => aiRequestBytes({ messages: list }));
+  assert.equal(fitted.length, 3);
+  assert.ok(!JSON.stringify(fitted).includes("lama lama"));
+  assert.ok(JSON.stringify(fitted).includes("baru baru"));
+});
+
+test("DOCX berisi 30 foto dan teks panjang selesai tanpa galat ukuran", async (t) => {
+  const { createCanvas } = await import("@napi-rs/canvas");
+  const { Document, ImageRun, Packer, Paragraph, TextRun } = await import("docx");
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { prisma } = await import("../src/lib/db/prisma.ts");
+  const { MATERIAL_TOOL_IMPL, MATERIAL_TOOL_DEFS } = await import("../src/lib/server/laporan/material-tools.ts");
+  const photo = (seed: number) => {
+    const c = createCanvas(480, 360); const g = c.getContext("2d"); const image = g.createImageData(480, 360);
+    for (let i = 0; i < image.data.length; i++) image.data[i] = i % 4 === 3 ? 255 : (i * (seed + 7) * 31) % 251;
+    g.putImageData(image, 0, 0); return c.toBuffer("image/jpeg", 85);
+  };
+  const buffer = await Packer.toBuffer(new Document({ sections: [{ children: Array.from({ length: 30 }, (_, i) => [
+    new Paragraph({ children: [new TextRun(`Kegiatan ${i + 1}. ${'Uraian "kegiatan" lapangan harian. '.repeat(260)}`)] }),
+    new Paragraph({ children: [new ImageRun({ type: "jpg", data: photo(i), transformation: { width: 300, height: 230 } })] }),
+  ]).flat() }] }));
+  const root = await mkdtemp(join(tmpdir(), "foto30-"));
+  const previousDir = process.env.UPLOAD_DIR;
+  const { findFirst, findUnique } = prisma.fileUpload;
+  t.after(async () => {
+    Object.assign(prisma.fileUpload, { findFirst, findUnique });
+    if (previousDir === undefined) delete process.env.UPLOAD_DIR; else process.env.UPLOAD_DIR = previousDir;
+    await rm(root, { recursive: true, force: true });
+  });
+  process.env.UPLOAD_DIR = root;
+  const filePath = join(root, "foto.docx");
+  await writeFile(filePath, buffer);
+  const row = { id: "file", ownerId: "owner", filePath, originalName: "foto.docx", size: buffer.length, mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
+  Object.assign(prisma.fileUpload, { findFirst: async () => row, findUnique: async () => row });
+
+  const h = harness();
+  h.driver.tools = MATERIAL_TOOL_DEFS;
+  const material = { id: "m1", title: "Foto", fileName: "foto.docx", fileId: "file", kind: "document" };
+  // Membuka DOCX berulang kali lambat; isi bacaan pertama dipakai ulang karena yang diuji adalah ukuran konteks.
+  let page: unknown;
+  h.driver.runTool = async (name, args, ctx) => name === "readMaterialFile" && page ? page : run(name, args, ctx);
+  const run = async (name: string, args: Record<string, unknown>, ctx: Parameters<AgentDriver["runTool"]>[2]) => {
+    const result = await MATERIAL_TOOL_IMPL[name]({ ownerId: "owner", materials: [material], emit: ctx.emit, attachments: ctx.attachments }, args);
+    if (name === "readMaterialFile") page = result;
+    return result;
+  };
+  const script: [string, Record<string, unknown>][] = [
+    ["extractMaterialImages", { materialId: "m1" }], ["extractMaterialImages", { materialId: "m1", showFrom: 17 }],
+    ...Array.from({ length: 20 }, (_, i): [string, Record<string, unknown>] => ["readMaterialFile", { materialId: "m1", offset: i * 10_000, maxChars: 13_000 }]),
+  ];
+  let step = 0;
+  const seen = new Set<string>();
+  h.hooks.complete = async (request) => {
+    gate(request);
+    for (const [, numbers] of JSON.stringify(request.messages).matchAll(/lembar kontak gambar ([\d, ]+)/g)) numbers.split(",").forEach((n) => seen.add(n.trim()));
+    const batch = script.slice(step, step + 2);
+    if (!batch.length) return answer("Laporan selesai");
+    step += 2;
+    return { choices: [{ message: { content: "", tool_calls: batch.map(([name, args], i) => ({ id: `s${step}-${i}`, type: "function", function: { name, arguments: JSON.stringify(args) } })) }, finish_reason: "tool_calls" }] };
+  };
+  const result = await h.serve();
+  assert.equal(result.status, "done", result.error ?? "");
+  assert.equal(seen.size, 30, "semua foto pernah terlihat model");
+  const results = h.requests.flatMap((request) => toolResults(request.messages as Msg[]));
+  assert.ok(results.every((message) => !String(message.content).includes("base64")), "hasil tool hanya memuat keterangan");
+  assert.ok(!results.some((message) => /"error"/.test(String(message.content))), String(results.find((message) => /"error"/.test(String(message.content)))?.content).slice(0, 300));
 });

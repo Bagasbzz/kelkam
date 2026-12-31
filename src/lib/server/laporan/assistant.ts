@@ -28,7 +28,7 @@ import { saveUpload } from "@/lib/storage/upload";
 import { runWithAiOwner } from "@/lib/server/ai-budget";
 import { classifyReportIntent, normalizeReportIntent, reportIntentPrompt, type ReportIntent } from "@/lib/report/report-intent";
 import {
-  appendUserMessage, controlAgentRun, createAgentRun, findActiveAgentRun, isContinueKeyword,
+  appendUserMessage, controlAgentRun, createAgentRun, findActiveAgentRun, isContinueKeyword, reviveFailedRun,
   type AgentAttachment, type AgentDriver, type AgentRunPublic, type AgentStateBlock, type AgentToolContext,
 } from "@/lib/server/agent-runs/engine";
 
@@ -1396,6 +1396,12 @@ export async function startReportAssistantRun(input: AssistantTurnInput): Promis
   }
 
   await prisma.reportMessage.create({ data: { sessionId: state.id, role: "user", content: input.message } });
+
+  // Sesi yang macet: "lanjut" meneruskan run gagal dari langkah tersimpan, bukan membaca semua bahan dari awal.
+  if (isContinueKeyword(input.message)) {
+    const revived = await reviveFailedRun(input.ownerId, RUN_KIND, state.id);
+    if (revived) return { runId: revived.id, resumed: true };
+  }
 
   const history = await prisma.reportMessage.findMany({
     where: { sessionId: state.id, role: { in: ["user", "assistant"] } },

@@ -96,6 +96,17 @@ export function aiBudgetLimits(): BudgetLimits {
 // Each retry is a separate transport call and is debited again, even on timeout/error.
 /** Maksimal gambar dalam satu permintaan AI (biaya); engine agent memangkas gambar lama agar tidak melewati ini. */
 export const MAX_AI_REQUEST_IMAGES = 8;
+/** Maksimal ukuran teks satu permintaan AI (byte JSON, gambar dihitung terpisah). */
+export const MAX_AI_REQUEST_BYTES = 300_000;
+/** Cadangan untuk amplop permintaan yang tidak ikut dihitung. */
+const REQUEST_OVERHEAD_BYTES = 1024;
+/** Permintaan melewati batas ukuran: bisa dipulihkan dengan mengecilkan konteks, berbeda dari kuota habis. */
+export class AiContextTooLargeError extends AiBudgetError {}
+
+/** Ukuran permintaan dengan cara hitung yang sama seperti gerbang anggaran. */
+export function aiRequestBytes(body: Record<string, unknown>) {
+  return Buffer.byteLength(JSON.stringify(body, (key, value: unknown) => key === "image_url" ? "[image]" : value), "utf8") + REQUEST_OVERHEAD_BYTES;
+}
 export function estimateAiCharge(body: Record<string, unknown>, kind: "chat" | "image", fastModel: string): BudgetCharge {
   if (typeof body.model !== "string" || !body.model) throw new AiBudgetError("Model AI tidak valid.");
   let images = 0;
@@ -106,7 +117,7 @@ export function estimateAiCharge(body: Record<string, unknown>, kind: "chat" | "
     return value;
   });
   const bytes = Buffer.byteLength(input, "utf8");
-  if (images > MAX_AI_REQUEST_IMAGES || bytes + 1024 > 300_000) throw new AiBudgetError("Konteks AI terlalu besar. Persempit permintaan.");
+  if (images > MAX_AI_REQUEST_IMAGES || bytes + REQUEST_OVERHEAD_BYTES > MAX_AI_REQUEST_BYTES) throw new AiContextTooLargeError("Konteks AI terlalu besar. Persempit permintaan.");
   // Units follow estimated tokens (about 3 bytes per token for Indonesian/JSON text), not raw bytes,
   // so the daily brake matches real provider usage instead of counting 3-4x too high.
   const inputTokens = Math.ceil(bytes / 3) + images * 32_768 + 1024;

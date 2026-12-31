@@ -29,7 +29,7 @@ import { prisma } from "@/lib/db/prisma";
 import { aiClient, stripDashes, stripThinking, AI_MODEL_FAST, AI_TRACE_RUN_HEADER, AI_TRACE_STEP_HEADER } from "@/lib/ai/client";
 import { detectInjection, injectionWarning } from "@/lib/ai/guard";
 import { sanitizePublicErrorText, toPublicAssistantMessage, toPublicErrorMessage } from "@/lib/errors";
-import { AiBudgetError, MAX_AI_REQUEST_IMAGES, runWithAiOwner } from "@/lib/server/ai-budget";
+import { AiBudgetError, AiContextTooLargeError, aiRequestBytes, MAX_AI_REQUEST_BYTES, MAX_AI_REQUEST_IMAGES, runWithAiOwner } from "@/lib/server/ai-budget";
 import { maintenanceBlocks } from "@/lib/server/maintenance";
 import { providerFailureDiagnostic } from "./provider-diagnostics";
 
@@ -137,6 +137,9 @@ const MAX_EMPTY_REPLIES = 3;
 const AUTO_CONTINUE_LIMIT = 2;
 const AUTO_CONTINUE_STEPS = 10;
 const AUTO_CONTINUE_MARK = "Melanjutkan otomatis";
+/** Run gagal yang dihidupkan lagi oleh pengguna; penghitung percobaan dimulai ulang dari sini. */
+const RESUME_MARK = "Dilanjutkan dari langkah terakhir yang tersimpan";
+const CONTEXT_FAILURE = "Bahan terlalu banyak untuk diproses sekaligus. Hasil yang sudah tersimpan tetap ada; ketik \"lanjut\" untuk meneruskan atau minta satu bagian saja.";
 const LEGACY_CONTINUATION = "[SISTEM] Respons sebelumnya kosong atau terpotong. Lanjutkan pekerjaan: panggil tool berikutnya yang dibutuhkan, atau bila data sudah cukup tulis kesimpulan ringkas langsung tanpa berpikir panjang.";
 const LEGACY_FINAL_TAIL = " Tulis jawaban akhir SEKARANG berdasarkan data yang sudah terkumpul: apa yang sudah dikerjakan, temuan utama, dan apa yang belum sempat (jika ada). Jangan memanggil tool. Langsung tulis jawabannya tanpa berpikir panjang.";
 /** Exact markers older engines stored as user turns; anything with extra text stays untrusted user content. */
@@ -144,10 +147,23 @@ const isLegacyEngineMarker = (message: Msg) => message.role === "user" && typeof
   && (message.content === LEGACY_CONTINUATION || (message.content.startsWith("[SISTEM] ") && message.content.endsWith(LEGACY_FINAL_TAIL) && message.content.length < LEGACY_FINAL_TAIL.length + 300));
 const CONTINUATION_GUIDANCE = "Pemulihan runtime: respons sebelumnya kosong atau terpotong, bukan jawaban akhir. Lanjutkan pekerjaan dengan tool yang diperlukan. Jika data sudah cukup, tulis jawaban ringkas yang lengkap. Jangan mengaku telah mengerjakan tindakan tanpa hasil tool yang membuktikannya.";
 const FINAL_GUIDANCE = "Batas kerja runtime hampir tercapai. Tulis jawaban akhir berdasarkan hasil tool yang benar-benar berhasil: temuan, pekerjaan yang selesai, dan bagian yang belum selesai. Jangan memanggil tool atau mengklaim keberhasilan dari percobaan gagal atau hasil yang tidak diketahui.";
-/** Jika total konteks melebihi ini, tool result lama dipangkas. */
-const CONTEXT_SOFT_LIMIT_CHARS = 260_000;
-const COMPACT_KEEP_LAST = 8;
-const COMPACTED_RESULT_CHARS = 1_500;
+/**
+ * Ukuran permintaan (byte, dihitung sama seperti gerbang anggaran) yang memicu peringkasan riwayat. Dulu dihitung
+ * dari jumlah karakter isi pesan saja, sehingga riwayat 250 ribu karakter lolos di sini tetapi ditolak gerbang 300 KB.
+ */
+const CONTEXT_SOFT_LIMIT_BYTES = MAX_AI_REQUEST_BYTES - 30_000;
+/** Setelah diringkas, sisakan ruang supaya peringkasan tidak terulang di setiap langkah. */
+const CONTEXT_TARGET_BYTES = 200_000;
+/**
+ * Tingkat peringkasan: `keep` pesan terakhir utuh (hasil tool dibatasi `recent` karakter), hasil tool lama `old`
+ * karakter, teks percakapan lama `text` karakter. Tingkat berikutnya dipakai hanya bila belum muat.
+ */
+const COMPACT_LEVELS = [
+  { keep: 8, old: 1_500, recent: Infinity, text: Infinity },
+  { keep: 4, old: 800, recent: Infinity, text: 8_000 },
+  { keep: 3, old: 400, recent: 6_000, text: 3_000 },
+  { keep: 2, old: 300, recent: 2_500, text: 1_500 },
+] as const;
 export const DEFAULT_MAX_STEPS = 20;
 const MAX_TOOLS_PER_RUN = 40;
 const MAX_TOOLS_PER_STEP = 4;
@@ -424,7 +440,7 @@ export function buildStateMessage(messages: readonly Msg[], blocks: readonly Age
 }
 
 /**
- * Gambar hasil tool ikut terkirim ulang di setiap langkah dan tidak terhitung di CONTEXT_SOFT_LIMIT_CHARS.
+ * Gambar hasil tool ikut terkirim ulang di setiap langkah dan tidak terhitung di CONTEXT_SOFT_LIMIT_BYTES.
  * Gerbang anggaran AI menolak permintaan berisi lebih dari MAX_AI_REQUEST_IMAGES gambar ("Konteks AI
  * terlalu besar" → "Data yang dikirim terlalu besar"), jadi gambar hasil tool yang lebih lama dipangkas
  * lebih dulu sampai total gambar (termasuk lampiran pengguna) muat. Gambar terbaru selalu diprioritaskan.
@@ -481,19 +497,66 @@ export function limitRequestImages(messages: Msg[], max = MAX_AI_REQUEST_IMAGES)
   return changed ? out : messages;
 }
 
-/** Pangkas tool result lama supaya konteks model & ukuran row tetap terkendali. */
-function compactMessages(messages: Msg[], force = false): Msg[] {
-  messages = limitRequestImages(messages);
-  const total = messages.reduce((n, m) => n + (typeof m.content === "string" ? m.content.length : 0), 0);
-  if (!force && total < CONTEXT_SOFT_LIMIT_CHARS) return messages;
-  const cutoff = Math.max(0, messages.length - COMPACT_KEEP_LAST);
-  return messages.map((m, i) => {
-    if (i >= cutoff) return m;
-    // Gambar lama (halaman PDF) dibuang, sisakan keterangannya saja.
+/** Status aplikasi yang sudah digantikan status lebih baru (deck, rencana) tidak perlu dikirim ulang. */
+function dropSupersededState(messages: Msg[]): Msg[] {
+  const seen = new Set<string>();
+  const out: Msg[] = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (!isAgentStateMessage(message)) { out.push(message); continue; }
+    const blocks = [...parseStateMessage(message.content as string)];
+    const fresh = blocks.filter(([key]) => !seen.has(key));
+    fresh.forEach(([key]) => seen.add(key));
+    if (fresh.length === blocks.length) out.push(message);
+    else if (fresh.length) out.push({ role: "user", content: [AGENT_STATE_HEADER, ...fresh.map(([key, text]) => `[[status:${key}]]\n${text}`)].join("\n") });
+  }
+  return out.reverse();
+}
+
+const clip = (text: string, max: number, note: string) => text.length > max ? `${text.slice(0, max)}…[${note}]` : text;
+const CLIPPED_NOTE = "dipangkas untuk hemat konteks; panggil tool lagi bila perlu isi lengkapnya";
+
+/** Ringkas riwayat pada satu tingkat. Pesan pengguna terakhir dan status aplikasi tidak pernah dipotong. */
+function compactMessages(input: Msg[], level: number): Msg[] {
+  const rule = COMPACT_LEVELS[Math.min(level, COMPACT_LEVELS.length - 1)];
+  const messages = dropSupersededState(input);
+  const cutoff = Math.max(0, messages.length - rule.keep);
+  const lastUser = messages.findLastIndex((m) => m.role === "user" && !isAgentStateMessage(m) && !hasToolImages(m));
+  return messages.map((m, i): Msg => {
+    if (m.role === "tool") {
+      return typeof m.content === "string" ? { ...m, content: clip(m.content, i >= cutoff ? rule.recent : rule.old, CLIPPED_NOTE) } : m;
+    }
+    if (i >= cutoff || i === lastUser || isAgentStateMessage(m)) return m;
+    // Gambar lama (halaman PDF, foto) dibuang, sisakan keterangannya saja.
     if (hasImages(m)) return imagesToNote(m, "[gambar dihapus untuk hemat konteks]");
-    if (m.role !== "tool" || typeof m.content !== "string" || m.content.length <= COMPACTED_RESULT_CHARS) return m;
-    return { ...m, content: `${m.content.slice(0, COMPACTED_RESULT_CHARS)}…[hasil lama dipangkas untuk hemat konteks]` };
+    if (m.role === "assistant" && m.tool_calls?.some((call) => call.type === "function" && call.function.arguments.length > 2_000)) {
+      return { ...m, tool_calls: m.tool_calls.map((call) => call.type === "function" && call.function.arguments.length > 2_000
+        ? { ...call, function: { ...call.function, arguments: JSON.stringify({ catatan: "argumen lama dipangkas; tool sudah dijalankan" }) } } : call) };
+    }
+    return typeof m.content === "string" && (m.role === "user" || m.role === "assistant") ? { ...m, content: clip(m.content, rule.text, "dipangkas untuk hemat konteks") } as Msg : m;
   });
+}
+
+/**
+ * Pastikan permintaan muat di batas ukuran AI. `measure` menghitung byte permintaan lengkap (prompt, tool, riwayat).
+ * Riwayat hanya diringkas bila perlu; `minLevel` memaksa tingkat tertentu setelah permintaan ditolak karena ukuran.
+ */
+export function fitMessages(messages: Msg[], measure: (messages: Msg[]) => number, minLevel = -1): Msg[] {
+  let fitted = limitRequestImages(messages);
+  if (minLevel < 0 && measure(fitted) <= CONTEXT_SOFT_LIMIT_BYTES) return fitted;
+  for (let level = Math.max(0, minLevel); level < COMPACT_LEVELS.length; level++) {
+    fitted = compactMessages(fitted, level);
+    if (measure(fitted) <= CONTEXT_TARGET_BYTES) break;
+  }
+  return fitted;
+}
+
+/** Penolakan karena ukuran (gerbang sendiri atau provider) pulih dengan mengecilkan konteks, bukan dengan menyerah. */
+function isContextTooLarge(error: unknown): boolean {
+  if (error instanceof AiContextTooLargeError) return true;
+  const e = error as { status?: unknown; message?: string; code?: string } | null;
+  const raw = `${e?.code ?? ""} ${e?.message ?? ""}`;
+  return Number(e?.status) === 413 || /\b413\b|context[_ ]length|maximum context|context window|(?:prompt|input|request|payload)[^.]{0,40}too (?:long|large)/i.test(raw);
 }
 
 /** A missing checkpoint cannot prove whether a side effect happened. Never replay it. */
@@ -636,6 +699,24 @@ export async function appendUserMessage(runId: string, ownerId: string, content:
 }
 
 /**
+ * Hidupkan lagi run terakhir sesi ini bila gagal, dari langkah yang tersimpan (hasil tool dan draft tidak diulang).
+ * null bila run terakhir tidak gagal, terlalu lama, atau belum punya hasil kerja yang bisa diteruskan.
+ */
+export async function reviveFailedRun(ownerId: string, kind: AgentKind, sessionId: string, accept: (meta: Record<string, unknown>) => boolean = () => true): Promise<AgentRunPublic | null> {
+  const row = await prisma.agentRun.findFirst({ where: { ownerId, kind, sessionId }, orderBy: { createdAt: "desc" } });
+  if (!row || row.status !== "failed" || row.createdAt.getTime() < Date.now() - RUN_TTL_MS || !accept(asObj(row.meta))) return null;
+  const messages = asArr(row.messages) as Msg[];
+  if (!messages.some((message) => message.role === "tool")) return null;
+  messages.push({ role: "user", content: "Lanjutkan pekerjaan dari langkah terakhir. Jangan mengulang bagian yang sudah selesai." });
+  const events = [...(asArr(row.events) as AgentEvent[]), { t: nowIso(), text: RESUME_MARK }].slice(-EVENT_LIMIT);
+  const revived = await prisma.agentRun.updateMany({
+    where: { id: row.id, ownerId, status: "failed" },
+    data: { status: "queued", error: null, finishedAt: null, lockToken: null, control: null, stepCount: 0, toolsUsed: [], messages: messages as unknown as Prisma.InputJsonValue, events: events as unknown as Prisma.InputJsonValue },
+  });
+  return revived.count === 1 ? getAgentRun(row.id, ownerId) : null;
+}
+
+/**
  * pause  : worker berhenti di batas langkah berikutnya (atau langsung bila tidak ada worker hidup).
  * cancel : hentikan permanen.
  * resume : paused → queued (caller lalu memanggil serveAgentRun).
@@ -757,9 +838,11 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
   let stepCount = row0.stepCount;
   let consecutiveErrors = 0;
   let emptyReplies = 0;
-  let autoContinues = events.filter((event) => event.text.startsWith(AUTO_CONTINUE_MARK)).length;
+  /** -1 = ringkas hanya bila perlu; naik setiap kali permintaan ditolak karena ukuran. */
+  let compactLevel = -1;
+  let autoContinues = events.slice(events.findLastIndex((event) => event.text === RESUME_MARK) + 1).filter((event) => event.text.startsWith(AUTO_CONTINUE_MARK)).length;
   for (const event of events.slice().reverse()) {
-    if (event.text === "Respons AI diterima." || event.text.startsWith(AUTO_CONTINUE_MARK)) break;
+    if (event.text === "Respons AI diterima." || event.text.startsWith(AUTO_CONTINUE_MARK) || event.text === RESUME_MARK) break;
     if (!consecutiveErrors) consecutiveErrors = Number(/^Gangguan AI \([^;]+; (\d+)\/3\)/.exec(event.text)?.[1]) || 0;
     if (!emptyReplies) emptyReplies = Number(/^Respons AI kosong atau tidak lengkap \((\d+)\/3\)/.exec(event.text)?.[1]) || 0;
   }
@@ -876,7 +959,6 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
       const isLast = stepCount === stepLimit - 1 && autoContinues >= AUTO_CONTINUE_LIMIT;
       const finalOnly = hasEvidence && !consecutiveErrors && !emptyReplies && (isLast || toolsUsed.length >= MAX_TOOLS_PER_RUN);
       emit(`Berpikir (langkah ${stepCount + 1})…`);
-      messages = compactMessages(messages);
       let completion: OpenAI.Chat.Completions.ChatCompletion;
       let requestStartedAt: number | undefined;
       try {
@@ -887,6 +969,9 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
           if (stateMessage) messages.push(stateMessage);
         }
         const system = [await driver.systemPrompt(ref), emptyReplies ? CONTINUATION_GUIDANCE : "", finalOnly ? FINAL_GUIDANCE : ""].filter(Boolean).join("\n\n");
+        const tools = finalOnly ? undefined : driver.tools;
+        const fitted = fitMessages(messages, (list) => aiRequestBytes({ messages: [{ role: "system", content: system }, ...list], tools }), compactLevel);
+        if (fitted !== messages) messages = fitted;
         const timeout = Math.min(STEP_TIMEOUT_MS, remaining - 5_000);
         // Failed calls and retries consume persisted steps too, including restarts.
         stepCount += 1;
@@ -899,13 +984,24 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
             // reasoning sehingga jawaban akhir terpotong dan seluruh run gagal.
             model,
             messages: [{ role: "system", content: system }, ...messages],
-            tools: finalOnly ? undefined : driver.tools,
+            tools,
             tool_choice: finalOnly ? undefined : "auto",
             temperature: driver.temperature ?? 0.2,
             max_tokens: finalOnly ? FINAL_ANSWER_MAX_TOKENS : Math.max(driver.maxTokens ?? 1800, STEP_MIN_MAX_TOKENS),
           }, { timeout, maxRetries: 0, signal: controller.signal, headers: { [AI_TRACE_RUN_HEADER]: runId, [AI_TRACE_STEP_HEADER]: String(stepCount) } });
+        compactLevel = -1;
       } catch (err) {
-        if (err instanceof AiBudgetError || controller.signal.aborted) throw err;
+        if (controller.signal.aborted) throw err;
+        // Permintaan terlalu besar: ringkas riwayat satu tingkat lagi lalu ulangi langkah ini. Hasil tersimpan tidak hilang.
+        if (isContextTooLarge(err)) {
+          if (compactLevel < COMPACT_LEVELS.length - 1) {
+            compactLevel += 1;
+            emit("Riwayat kerja terlalu panjang. Hasil lama diringkas, lalu langkah ini diulang.", "warn");
+            continue;
+          }
+          return finish({ status: "failed", error: CONTEXT_FAILURE });
+        }
+        if (err instanceof AiBudgetError) throw err;
         const failure = classifyAiFailure(err);
         if (requestStartedAt !== undefined) {
           console.warn(providerFailureDiagnostic(err, {
@@ -1020,7 +1116,7 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
         try {
           result = await driver.runTool(name, args, { run: ref, claimToken: token, emit: (text) => emit(text), attachments, toolsUsed, messages });
         } catch (err) {
-          if (err instanceof AiBudgetError || controller.signal.aborted) throw err;
+          if (controller.signal.aborted || (err instanceof AiBudgetError && !(err instanceof AiContextTooLargeError))) throw err;
           const message = toPublicErrorMessage(err, "Tool gagal.");
           console.warn(`[agent-run ${runId}] tool ${name} gagal:`, sanitizePublicErrorText(err instanceof Error ? err.message : "Tool gagal.").slice(0, 300));
           result = { error: message };
@@ -1144,5 +1240,5 @@ export async function tickAgentRuns(limit = 1, budgetMs = 80_000) {
 
 /** Kata kunci "lanjutkan saja", tidak perlu ditambahkan sebagai pesan baru. */
 export function isContinueKeyword(text: string) {
-  return /^(lanjut(kan)?|terus(kan)?|continue|resume|ok(e|ay)?|go|ya|yes|sip|gas)\W*$/i.test(text.trim());
+  return /^(lanjut(kan)?|terus(kan)?|continue|resume|ok(e|ay)?|go|ya|yes|sip|gas)\W*$/i.test(text.trim()) || /^coba lagi(\W*$|\s+permintaan terakhir)/i.test(text.trim());
 }
