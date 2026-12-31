@@ -91,7 +91,7 @@ function harness(overrides: Partial<Row> = {}) {
   const exports = {};
   vm.runInNewContext(compiled, {
     exports, Date, AbortController,
-    setTimeout: (callback: () => void) => { timeout = callback; return 2; }, clearTimeout: () => {},
+    setTimeout: (callback: () => void, ms: number) => { if (ms <= 30_000) { setImmediate(callback); return 3; } timeout = callback; return 2; }, clearTimeout: () => {},
     setInterval: (callback: () => void) => { heartbeat = callback; return 1; }, clearInterval: () => {},
     console: { warn: (value: unknown) => { diagnostics.push(value); }, error: () => {} },
     require: (id: string) => {
@@ -121,6 +121,7 @@ function harness(overrides: Partial<Row> = {}) {
       if (id === "@/lib/server/ai-budget") return { AiBudgetError: OfflineBudgetError, AiContextTooLargeError: OfflineTooLargeError, aiRequestBytes, MAX_AI_REQUEST_BYTES, MAX_AI_REQUEST_IMAGES: 8, runWithAiOwner: (_owner: string, _operation: string, work: () => unknown) => work() };
       if (id === "@/lib/server/maintenance") return { maintenanceBlocks: async () => false };
       if (id === "@/lib/server/laporan/assistant") return { laporanAgentDriver: driver };
+      if (id === "@/lib/server/tugas/assistant") return { tugasAgentDriver: driver };
       throw new Error(`Unexpected dependency: ${id}`);
     },
   });
@@ -642,4 +643,100 @@ test("DOCX berisi 30 foto dan teks panjang selesai tanpa galat ukuran", async (t
   const results = h.requests.flatMap((request) => toolResults(request.messages as Msg[]));
   assert.ok(results.every((message) => !String(message.content).includes("base64")), "hasil tool hanya memuat keterangan");
   assert.ok(!results.some((message) => /"error"/.test(String(message.content))), String(results.find((message) => /"error"/.test(String(message.content)))?.content).slice(0, 300));
+});
+
+test("tugas: 12 penyimpanan sekaligus tidak dianggap jatah habis; sisanya ditunda lalu dijalankan", async () => {
+  const h = harness({ kind: "tugas", maxSteps: 150 });
+  let saved = 0;
+  h.driver.runTool = async () => { saved++; return { ok: true }; };
+  h.hooks.complete = async (request) => {
+    const results = toolResults(request.messages as Msg[]);
+    if (!results.length) return toolAnswer(...Array.from({ length: 12 }, (_, i) => `n${i}`));
+    if (results.length === 12) {
+      const deferred = results.filter((m) => String(m.content).includes("Belum dijalankan"));
+      assert.equal(deferred.length, 4);
+      assert.ok(results.every((m) => !String(m.content).includes("Batas pemanggilan tool tercapai")));
+      return toolAnswer("r0", "r1", "r2", "r3");
+    }
+    return answer("Selesai");
+  };
+  assert.equal((await h.serve()).status, "done");
+  assert.equal(saved, 12);
+});
+
+test("tugas: satu kelas 100 pengumpulan (baca lalu simpan) selesai dalam satu proses", async () => {
+  const h = harness({ kind: "tugas", maxSteps: 150 });
+  let runs = 0;
+  h.driver.runTool = async () => { runs++; return { ok: true }; };
+  h.hooks.complete = async () => runs < 200 ? toolAnswer(`b${runs}`, `s${runs}`) : answer("Semua selesai");
+  const result = await h.serve();
+  assert.equal(result.status, "done");
+  assert.equal(runs, 200);
+  const other = harness();
+  assert.equal(other.engine.runLimits("laporan").tools, 40, "jenis lain tidak berubah");
+  assert.equal(other.engine.runLimits("presentasi").toolsPerStep, 4);
+});
+
+test("tugas: tiga gangguan layanan berturut-turut tidak menggagalkan proses, enam kali berhenti", async () => {
+  const h = harness({ kind: "tugas", maxSteps: 150 });
+  let n = 0;
+  h.hooks.complete = async () => { if (n++ < 4) throw new Error("connect ECONNRESET"); return answer("Selesai"); };
+  let result = await h.serve();
+  assert.equal(result.status, "done");
+  const down = harness({ kind: "tugas", maxSteps: 150 });
+  down.hooks.complete = async () => { throw new Error("connect ECONNRESET"); };
+  result = await down.serve();
+  assert.equal(result.status, "failed");
+  assert.equal(down.requests.length, 6);
+});
+
+test("tugas: AI yang meminta ketik lanjut diteruskan sendiri, dan berhenti bila tidak ada kemajuan", async () => {
+  const h = harness({ kind: "tugas", maxSteps: 150 });
+  h.driver.continueInstead = async (_run, reply) => reply.includes("ketik lanjut") ? "Lanjutkan sekarang" : null;
+  h.driver.finalizeReply = async (_run, reply) => `${reply} [DB 28/28]`;
+  const steps = [toolAnswer("a"), answer("ketik lanjut"), toolAnswer("b"), answer("ketik lanjut"), answer("ketik lanjut")];
+  h.hooks.complete = async () => steps.shift() ?? assert.fail("berputar tanpa kemajuan");
+  const result = await h.serve();
+  assert.equal(result.status, "done");
+  assert.equal(result.reply, "ketik lanjut [DB 28/28]");
+  assert.equal(h.requests.length, 5);
+  assertCompleteProtocol(h.row.messages);
+});
+
+test("proses yang bertanya diteruskan dengan jawaban pengguna tanpa kehilangan hasil baca", async () => {
+  const messages: Msg[] = [{ role: "user", content: "nilai semua" }, { role: "assistant", content: "", tool_calls: [call("a")] }, { role: "tool", tool_call_id: "a", content: '{"isi":"file mahasiswa"}' }];
+  const h = harness({ kind: "tugas", status: "waiting_user", messages, reply: "Boleh saya simpan?", finishedAt: new Date(), pendingQuestion: { question: "Boleh saya simpan?" } as never });
+  assert.equal(await h.engine.reviveFailedRun("owner", "tugas", "session"), null, "bawaan hanya untuk proses gagal");
+  const revived = await h.engine.reviveFailedRun("owner", "tugas", "session", undefined, { statuses: ["failed", "waiting_user"], message: "ya" });
+  assert.equal(revived?.status, "queued");
+  assert.equal(revived?.pendingQuestion, null);
+  h.hooks.complete = async (request) => {
+    const sent = JSON.stringify(request.messages);
+    assert.ok(sent.includes("file mahasiswa") && sent.includes("Boleh saya simpan?"));
+    assert.equal((request.messages as Msg[]).at(-1)?.content, "ya");
+    return answer("Selesai");
+  };
+  const done = await h.serve();
+  assert.equal(done.status, "done");
+  assert.equal(done.pendingQuestion, null, "pertanyaan lama tidak muncul lagi");
+});
+
+test("hasil tool yang belum dibaca model tidak dipotong saat riwayat diringkas ringan", () => {
+  const { engine } = harness();
+  const ids = Array.from({ length: 12 }, (_, i) => `c${i}`);
+  const messages: Msg[] = [{ role: "user", content: "x" }, { role: "assistant", content: "", tool_calls: [call("old")] }, { role: "tool", tool_call_id: "old", content: "l".repeat(9_000) },
+    { role: "assistant", content: "", tool_calls: ids.map((id) => call(id)) }, ...ids.map((id): Msg => ({ role: "tool", tool_call_id: id, content: "b".repeat(9_000) }))];
+  const fitted = toolResults(engine.fitMessages(messages, () => 1, 0));
+  assert.ok(String(fitted[0].content).length < 2_000);
+  assert.ok(fitted.slice(1).every((m) => String(m.content).length === 9_000));
+});
+
+test("tugas: batas waktu karena sisa segmen pendek diulang di segmen baru, tidak dihitung gangguan", async () => {
+  const h = harness({ kind: "tugas", maxSteps: 150 });
+  const slow = () => { throw Object.assign(new Error("Request timed out."), { name: "APIConnectionTimeoutError" }); };
+  h.hooks.complete = async () => h.requests.length === 1 ? toolAnswer("a") : slow();
+  assert.equal((await h.serve()).status, "queued");
+  assert.ok(!h.row.events.some((event) => event.text.startsWith("Gangguan AI")));
+  h.hooks.complete = async () => answer("Selesai");
+  assert.equal((await h.serve()).status, "done");
 });

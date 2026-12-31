@@ -355,6 +355,8 @@ test("owned execution surfaces retain claims and enforce cumulative bounds", asy
   assert.match(image, /attempts: \{ lt: MAX_ATTEMPTS \}/);
   assert.match(agent, /const MAX_TOOLS_PER_RUN = 40/);
   assert.match(agent, /const MAX_TOOLS_PER_STEP = 4/);
+  // Satu-satunya pengecualian (K38): Tugas, tetap dengan batas keras.
+  assert.match(agent, /KIND_LIMITS[^=]*= \{\s*tugas: \{ maxSteps: 150, tools: 400, toolsPerStep: 8, errors: 6 \},\s*\};/);
   assert.match(revision, /revisionMode === "format"/);
   assert.doesNotMatch(revision, /task === "format"/);
 });

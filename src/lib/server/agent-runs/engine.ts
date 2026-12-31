@@ -103,6 +103,13 @@ export interface AgentDriver {
   askUserTool?: string;
   /** Dipanggil SEKALI saat run berakhir (done/waiting_user/failed/cancelled), simpan ke riwayat chat. */
   onFinish(run: AgentRunPublic & { meta: Record<string, unknown> }): Promise<void>;
+  /**
+   * Dipanggil saat AI menulis jawaban akhir. Kembalikan kalimat lanjutan bila pekerjaan yang diminta belum selesai
+   * (mis. AI meminta user mengetik "lanjut"); engine meneruskan sendiri selama ada tool baru yang dikerjakan.
+   */
+  continueInstead?(run: AgentRunRef, reply: string, toolsUsed: readonly string[]): Promise<string | null>;
+  /** Lengkapi jawaban akhir dengan fakta dari database (mis. jumlah nilai yang benar-benar tersimpan). */
+  finalizeReply?(run: AgentRunRef, reply: string, toolsUsed: readonly string[]): Promise<string>;
   temperature?: number;
   maxTokens?: number;
 }
@@ -167,6 +174,15 @@ const COMPACT_LEVELS = [
 export const DEFAULT_MAX_STEPS = 20;
 const MAX_TOOLS_PER_RUN = 40;
 const MAX_TOOLS_PER_STEP = 4;
+interface RunLimits { maxSteps: number; tools: number; toolsPerStep: number; errors: number }
+const DEFAULT_LIMITS: RunLimits = { maxSteps: DEFAULT_MAX_STEPS, tools: MAX_TOOLS_PER_RUN, toolsPerStep: MAX_TOOLS_PER_STEP, errors: MAX_CONSECUTIVE_ERRORS };
+/** Menilai satu kelas (±100 pengumpulan, baca lalu simpan) jauh melewati batas umum dan berjalan lama. */
+const KIND_LIMITS: Partial<Record<AgentKind, RunLimits>> = {
+  tugas: { maxSteps: 150, tools: 400, toolsPerStep: 8, errors: 6 },
+};
+export const runLimits = (kind: string): RunLimits => KIND_LIMITS[kind as AgentKind] ?? DEFAULT_LIMITS;
+/** Jeda sebelum mengulang gangguan layanan; hanya untuk jenis yang boleh mencoba lebih dari batas umum. */
+const ERROR_BACKOFF_MS = 5_000;
 /** Run lebih tua dari ini tidak dilanjutkan oleh cron. */
 const RUN_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -254,7 +270,8 @@ function toPublic(row: Row): AgentRunPublic {
     events: (asArr(row.events) as AgentEvent[]).map(toPublicEvent),
     toolsUsed: asArr(row.toolsUsed).map(String),
     attachments: asArr(row.attachments) as AgentAttachment[],
-    pendingQuestion: row.pendingQuestion ? (row.pendingQuestion as unknown as PendingQuestion) : null,
+    // Kolom lama tidak dihapus saat run diteruskan; pertanyaan hanya berlaku selama menunggu jawaban.
+    pendingQuestion: row.status === "waiting_user" && row.pendingQuestion ? (row.pendingQuestion as unknown as PendingQuestion) : null,
     reply: row.reply === null ? null : toPublicAssistantMessage(row.reply),
     error: row.error === null ? null : toPublicErrorMessage(row.error),
     idleSeconds: Math.max(0, Math.round((Date.now() - heartbeat.getTime()) / 1000)),
@@ -520,7 +537,9 @@ const CLIPPED_NOTE = "dipangkas untuk hemat konteks; panggil tool lagi bila perl
 function compactMessages(input: Msg[], level: number): Msg[] {
   const rule = COMPACT_LEVELS[Math.min(level, COMPACT_LEVELS.length - 1)];
   const messages = dropSupersededState(input);
-  const cutoff = Math.max(0, messages.length - rule.keep);
+  // Hasil tool dari langkah terakhir belum dibaca model: jangan dipotong di tingkat ringan.
+  const lastCalls = level < 2 ? messages.findLastIndex((m) => m.role === "assistant" && !!m.tool_calls?.length) : -1;
+  const cutoff = Math.max(0, Math.min(messages.length - rule.keep, lastCalls < 0 ? Infinity : lastCalls));
   const lastUser = messages.findLastIndex((m) => m.role === "user" && !isAgentStateMessage(m) && !hasToolImages(m));
   return messages.map((m, i): Msg => {
     if (m.role === "tool") {
@@ -670,7 +689,7 @@ export async function createAgentRun(input: {
       sessionId: input.sessionId,
       model: input.model,
       status: "queued",
-      maxSteps: Math.min(DEFAULT_MAX_STEPS, Math.max(1, Number.isSafeInteger(input.maxSteps) ? input.maxSteps! : DEFAULT_MAX_STEPS)),
+      maxSteps: Math.min(runLimits(input.kind).maxSteps, Math.max(1, Number.isSafeInteger(input.maxSteps) ? input.maxSteps! : DEFAULT_MAX_STEPS)),
       messages: input.messages as unknown as Prisma.InputJsonValue,
       meta: (input.meta ?? {}) as Prisma.InputJsonValue,
       events: [{ t: nowIso(), text: "Permintaan diterima, menyiapkan konteks…" }] as unknown as Prisma.InputJsonValue,
@@ -702,16 +721,24 @@ export async function appendUserMessage(runId: string, ownerId: string, content:
  * Hidupkan lagi run terakhir sesi ini bila gagal, dari langkah yang tersimpan (hasil tool dan draft tidak diulang).
  * null bila run terakhir tidak gagal, terlalu lama, atau belum punya hasil kerja yang bisa diteruskan.
  */
-export async function reviveFailedRun(ownerId: string, kind: AgentKind, sessionId: string, accept: (meta: Record<string, unknown>) => boolean = () => true): Promise<AgentRunPublic | null> {
+export async function reviveFailedRun(ownerId: string, kind: AgentKind, sessionId: string, accept: (meta: Record<string, unknown>) => boolean = () => true, options: {
+  /** Status akhir yang boleh diteruskan. Bawaan: hanya "failed". */
+  statuses?: AgentRunStatus[];
+  /** Pesan pengguna yang memicu lanjutan (bawaan: perintah melanjutkan umum). */
+  message?: string;
+  model?: string;
+} = {}): Promise<AgentRunPublic | null> {
   const row = await prisma.agentRun.findFirst({ where: { ownerId, kind, sessionId }, orderBy: { createdAt: "desc" } });
-  if (!row || row.status !== "failed" || row.createdAt.getTime() < Date.now() - RUN_TTL_MS || !accept(asObj(row.meta))) return null;
+  if (!row || !(options.statuses ?? ["failed"]).includes(row.status as AgentRunStatus) || row.createdAt.getTime() < Date.now() - RUN_TTL_MS || !accept(asObj(row.meta))) return null;
   const messages = asArr(row.messages) as Msg[];
   if (!messages.some((message) => message.role === "tool")) return null;
-  messages.push({ role: "user", content: "Lanjutkan pekerjaan dari langkah terakhir. Jangan mengulang bagian yang sudah selesai." });
+  // Jawaban/pertanyaan akhir tidak ikut tersimpan di riwayat langkah; tanpa ini AI tidak tahu apa yang dijawab pengguna.
+  if (row.status !== "failed" && row.reply) messages.push({ role: "assistant", content: row.reply });
+  messages.push({ role: "user", content: options.message ?? "Lanjutkan pekerjaan dari langkah terakhir. Jangan mengulang bagian yang sudah selesai." });
   const events = [...(asArr(row.events) as AgentEvent[]), { t: nowIso(), text: RESUME_MARK }].slice(-EVENT_LIMIT);
   const revived = await prisma.agentRun.updateMany({
-    where: { id: row.id, ownerId, status: "failed" },
-    data: { status: "queued", error: null, finishedAt: null, lockToken: null, control: null, stepCount: 0, toolsUsed: [], messages: messages as unknown as Prisma.InputJsonValue, events: events as unknown as Prisma.InputJsonValue },
+    where: { id: row.id, ownerId, status: row.status },
+    data: { status: "queued", error: null, reply: null, ...(options.model ? { model: options.model } : {}), ...(row.status === "failed" ? {} : { attachments: [] }), finishedAt: null, lockToken: null, control: null, stepCount: 0, toolsUsed: [], messages: messages as unknown as Prisma.InputJsonValue, events: events as unknown as Prisma.InputJsonValue },
   });
   return revived.count === 1 ? getAgentRun(row.id, ownerId) : null;
 }
@@ -823,6 +850,7 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
   const row0 = await prisma.agentRun.findUniqueOrThrow({ where: { id: runId } });
   const ref = toRef(row0);
   const driver = await loadDriver(ref.kind);
+  const limits = runLimits(ref.kind);
 
   // Remove only historical engine markers; never promote user content. Older engines stored
   // "[SISTEM] ... Tulis jawaban akhir SEKARANG ..." as a user turn, which models now flag as injection.
@@ -843,10 +871,13 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
   let autoContinues = events.slice(events.findLastIndex((event) => event.text === RESUME_MARK) + 1).filter((event) => event.text.startsWith(AUTO_CONTINUE_MARK)).length;
   for (const event of events.slice().reverse()) {
     if (event.text === "Respons AI diterima." || event.text.startsWith(AUTO_CONTINUE_MARK) || event.text === RESUME_MARK) break;
-    if (!consecutiveErrors) consecutiveErrors = Number(/^Gangguan AI \([^;]+; (\d+)\/3\)/.exec(event.text)?.[1]) || 0;
+    if (!consecutiveErrors) consecutiveErrors = Number(/^Gangguan AI \([^;]+; (\d+)\/\d+\)/.exec(event.text)?.[1]) || 0;
     if (!emptyReplies) emptyReplies = Number(/^Respons AI kosong atau tidak lengkap \((\d+)\/3\)/.exec(event.text)?.[1]) || 0;
   }
   let model = row0.model;
+  /** Langkah yang sudah dipanggil di segmen ini, dan jumlah tool saat terakhir kali diteruskan otomatis. */
+  let segmentSteps = 0;
+  let nudgedAtTools = -1;
   /** model → epoch ms saat kuota diperkirakan pulih (hanya untuk segmen ini). */
   const availableAt = new Map<string, number>();
 
@@ -931,19 +962,19 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
       // Exhausted attempts do not prove that a visible answer or any work completed.
       const hasEvidence = hasSuccessfulToolResult(messages, driver);
       // Pekerjaan sudah berjalan (ada hasil tool) tetapi AI berhenti: teruskan otomatis, user tidak perlu mengetik "lanjut".
-      const stepLimit = Math.min(row0.maxSteps, DEFAULT_MAX_STEPS) + autoContinues * AUTO_CONTINUE_STEPS;
+      const stepLimit = Math.min(row0.maxSteps, limits.maxSteps) + autoContinues * AUTO_CONTINUE_STEPS;
       const stalled = emptyReplies >= MAX_EMPTY_REPLIES || stepCount >= stepLimit;
-      if (stalled && hasEvidence && autoContinues < AUTO_CONTINUE_LIMIT && consecutiveErrors < MAX_CONSECUTIVE_ERRORS) {
+      if (stalled && hasEvidence && autoContinues < AUTO_CONTINUE_LIMIT && consecutiveErrors < limits.errors) {
         autoContinues += 1;
         emptyReplies = 0;
         emit(`${AUTO_CONTINUE_MARK} (${autoContinues}/${AUTO_CONTINUE_LIMIT}): pekerjaan belum selesai, AI meneruskan dari langkah terakhir.`, "warn");
         continue;
       }
-      if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS || emptyReplies >= MAX_EMPTY_REPLIES) {
+      if (consecutiveErrors >= limits.errors || emptyReplies >= MAX_EMPTY_REPLIES) {
         return finish({ status: "failed", error: "AI belum dapat menyelesaikan permintaan setelah percobaan terbatas. Hasil yang sudah tersimpan tetap tersedia; coba lagi beberapa saat." });
       }
 
-      if (stepCount >= stepLimit || (toolsUsed.length >= MAX_TOOLS_PER_RUN && !hasEvidence)) {
+      if (stepCount >= stepLimit || (toolsUsed.length >= limits.tools && !hasEvidence)) {
         const error = "Batas kerja AI tercapai sebelum jawaban lengkap tersedia. Hasil yang sudah tersimpan tetap tersedia; coba permintaan yang lebih terarah.";
         emit(error, "error");
         return finish({ status: "failed", error });
@@ -957,10 +988,11 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
 
       // 4. Panggil model.
       const isLast = stepCount === stepLimit - 1 && autoContinues >= AUTO_CONTINUE_LIMIT;
-      const finalOnly = hasEvidence && !consecutiveErrors && !emptyReplies && (isLast || toolsUsed.length >= MAX_TOOLS_PER_RUN);
+      const finalOnly = hasEvidence && !consecutiveErrors && !emptyReplies && (isLast || toolsUsed.length >= limits.tools);
       emit(`Berpikir (langkah ${stepCount + 1})…`);
       let completion: OpenAI.Chat.Completions.ChatCompletion;
       let requestStartedAt: number | undefined;
+      let timeout = STEP_TIMEOUT_MS;
       try {
         // Status yang berubah masuk sebagai pesan baru di akhir riwayat (setelah semua hasil tool),
         // bukan ke system prompt, supaya awalan prompt sama di setiap langkah dan cache provider terpakai.
@@ -972,13 +1004,14 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
         const tools = finalOnly ? undefined : driver.tools;
         const fitted = fitMessages(messages, (list) => aiRequestBytes({ messages: [{ role: "system", content: system }, ...list], tools }), compactLevel);
         if (fitted !== messages) messages = fitted;
-        const timeout = Math.min(STEP_TIMEOUT_MS, remaining - 5_000);
+        timeout = Math.min(STEP_TIMEOUT_MS, remaining - 5_000);
         // Failed calls and retries consume persisted steps too, including restarts.
         stepCount += 1;
         const saved = await persistStep();
         if (!saved.count) throw new Error("Klaim run berubah.");
         controller.signal.throwIfAborted();
         requestStartedAt = Date.now();
+        segmentSteps += 1;
         completion = await aiClient.chat.completions.create({
             // Jawaban akhir memakai model run yang sama: model cepat (deepseek-v4-pro) menghabiskan token untuk
             // reasoning sehingga jawaban akhir terpotong dan seluruh run gagal.
@@ -1009,9 +1042,13 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
             elapsedMs: Date.now() - requestStartedAt, toolCount: finalOnly ? 0 : driver.tools.length,
           }));
         }
+        // Batas waktu yang pendek karena sisa segmen sedikit bukan gangguan layanan: ulangi dengan waktu penuh.
+        if (limits !== DEFAULT_LIMITS && failure.label === "batas waktu" && timeout < STEP_TIMEOUT_MS && segmentSteps > 1) {
+          return release("queued", "Waktu segmen tidak cukup untuk langkah ini, diulang di segmen berikutnya…");
+        }
         consecutiveErrors += 1;
-        emit(`Gangguan AI (${failure.label}; ${consecutiveErrors}/${MAX_CONSECUTIVE_ERRORS}). ${failure.message}`, failure.retryable ? "warn" : "error");
-        if (!failure.retryable || consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+        emit(`Gangguan AI (${failure.label}; ${consecutiveErrors}/${limits.errors}). ${failure.message}`, failure.retryable ? "warn" : "error");
+        if (!failure.retryable || consecutiveErrors >= limits.errors) {
           return finish({ status: "failed", error: failure.message });
         }
         const waitMs = rateLimitWaitMs(err);
@@ -1037,6 +1074,11 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
             return release("queued", `Kuota AI sedang dibatasi (±${Math.ceil(wait / 1000)}s), dilanjutkan otomatis setelah pulih…`);
           }
           continue;
+        }
+        if (limits.errors > MAX_CONSECUTIVE_ERRORS) {
+          const wait = Math.min(ERROR_BACKOFF_MS * 2 ** (consecutiveErrors - 1), 30_000);
+          if (opts.budgetMs - (Date.now() - startedAt) - wait < MIN_STEP_BUDGET_MS) return release("queued", "Layanan AI terganggu, dicoba lagi otomatis…");
+          await sleep(wait);
         }
         continue;
       }
@@ -1064,7 +1106,16 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
 
       // 5. Jawaban akhir.
       if (!calls.length) {
+        const nudge = !finalOnly && toolsUsed.length > nudgedAtTools ? await driver.continueInstead?.(ref, replyText, toolsUsed).catch(() => null) : null;
+        if (nudge) {
+          nudgedAtTools = toolsUsed.length;
+          messages.push({ role: "assistant", content: replyText }, { role: "user", content: nudge });
+          emit("Pekerjaan belum selesai, AI meneruskan otomatis.");
+          await persistStep();
+          continue;
+        }
         let reply = replyText;
+        if (driver.finalizeReply) reply = await driver.finalizeReply(ref, reply, toolsUsed).catch(() => replyText);
         if (attachments.length) reply += `\n\nFile siap diunduh: ${attachments.map((a) => `[${a.name}](${a.url})`).join(", ")}`;
         emit("Selesai.");
         return finish({ status: "done", reply });
@@ -1076,8 +1127,12 @@ async function runLoop(runId: string, token: string, opts: LoopOptions, controll
       for (const call of calls) {
         if (call.type !== "function") continue;
         controller.signal.throwIfAborted();
-        if (calls.indexOf(call) >= MAX_TOOLS_PER_STEP || toolsUsed.length >= MAX_TOOLS_PER_RUN) {
-          messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: "Batas pemanggilan tool tercapai." }) });
+        const overStep = calls.indexOf(call) >= limits.toolsPerStep;
+        if (overStep || toolsUsed.length >= limits.tools) {
+          // Kelebihan per langkah hanya ditunda. Kalimat lama ("Batas ... tercapai") membuat AI mengira jatahnya habis lalu berhenti.
+          const error = toolsUsed.length >= limits.tools ? "Batas pemanggilan tool tercapai."
+            : `Belum dijalankan: maksimal ${limits.toolsPerStep} tool per langkah. Jatah proses masih ada; panggil lagi tool ini di langkah berikutnya.`;
+          messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error }) });
           await persistStep();
           continue;
         }
