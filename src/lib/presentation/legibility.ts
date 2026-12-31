@@ -79,12 +79,38 @@ export function textLines(element: TextElement): Bounds[] {
   });
 }
 
+const outlineOf = (element: SlideElement) => (element.type === "image" && Array.isArray(element.mask) ? element.mask
+  : element.type === "shape" && element.shape === "polygon" ? element.points : undefined) as readonly Point[] | undefined;
+
+/** Bentuk yang tepinya tidak melintasi baris disederhanakan: dibuang bila di luar, menjadi kotak polos bila menutup seluruhnya. */
+function simplify(element: SlideElement, line: Bounds): SlideElement | null {
+  const points = outlineOf(element);
+  if (!points) return element;
+  const at = (p: Point) => [element.x + p[0] * element.w, element.y + p[1] * element.h] as const;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const [ax, ay] = at(points[i]), [bx, by] = at(points[j]);
+    if (Math.max(ax, bx) >= line.x && Math.min(ax, bx) <= line.x + line.w && Math.max(ay, by) >= line.y && Math.min(ay, by) <= line.y + line.h) return element;
+  }
+  if (!covers(element, [line.x + line.w / 2, line.y + line.h / 2])) return null;
+  return element.type === "image" ? { ...element, mask: undefined } : { ...element, shape: "rect", points: undefined } as ShapeElement;
+}
+/** Warnanya sama di sepanjang baris. */
+const uniform = (element: SlideElement, line: Bounds) => !outlineOf(element) && !(element.type === "shape" && (element.gradient || element.shape === "ellipse")) && !(element.type === "image" && element.mask === "ellipse")
+  && element.x <= line.x && element.y <= line.y && element.x + element.w >= line.x + line.w && element.y + element.h >= line.y + line.h;
+
 /** Warna di belakang huruf sebuah teks, diambil dari beberapa titik di setiap barisnya. */
 export function textBackdrop(elements: readonly SlideElement[], index: number, background: string): string[] {
   const element = elements[index] as TextElement;
   const found = new Set<string>();
-  for (const line of textLines(element)) for (const u of [0.02, 0.18, 0.34, 0.5, 0.66, 0.82, 0.98]) {
-    for (const color of colorsBehind(elements, index, background, [line.x + line.w * u, line.y + line.h / 2]) ?? []) found.add(color);
+  const under = elements.slice(0, index).filter((item) => item.type !== "text" && item.type !== "line");
+  for (const line of textLines(element)) {
+    const near = under.filter((item) => item.x < line.x + line.w && line.x < item.x + item.w && item.y < line.y + line.h && line.y < item.y + item.h).flatMap((item) => simplify(item, line) ?? []);
+    const even = near.every((item) => uniform(item, line));
+    // Hiasan kecil hanya menyentuh sebagian baris, jadi titiknya rapat (sekitar satu huruf) dan di tiga ketinggian.
+    const columns = !even ? Math.max(6, Math.ceil(line.w / 0.2)) : 0;
+    for (let n = 0; n <= columns; n++) for (const v of !even ? [0.1, 0.5, 0.9] : [0.5]) {
+      for (const color of colorsBehind(near, near.length, background, [line.x + line.w * (0.01 + 0.98 * n / (columns || 1)), line.y + line.h * v]) ?? []) found.add(color);
+    }
   }
   return [...found];
 }
@@ -116,16 +142,18 @@ export function ensureLegible(elements: SlideElement[], background: string): voi
     if (element.type !== "text" || !element.lines.length) continue;
     const index = elements.indexOf(element);
     if (element.outline) { element.outline = { ...element.outline, color: legibleOn(element.outline.color, [element.color]) }; continue; }
-    const behind = textBackdrop(elements, index, background);
+    const behind = textBackdrop(elements, index, background), original = element.color;
     element.color = legibleOn(element.color, behind);
     if (element.accent) element.accent = { ...element.accent, color: legibleOn(element.accent.color, behind) };
     if (textContrast(elements, index, background) >= MIN_CONTRAST) continue;
     // Teks melintasi bidang terang dan gelap sekaligus: tidak ada satu warna yang terbaca, jadi diberi alas polos.
     const lines = textLines(element), x = Math.min(...lines.map((line) => line.x)), right = Math.max(...lines.map((line) => line.x + line.w));
-    const fill = luminance(element.color) > 0.4 ? "1A1A1A" : "FFFFFF";
+    // Alas berwarna sama dengan slide hanya terlihat di atas hiasan; warna polos dipakai bila itu pun tidak cukup.
+    const wanted = legibleOn(original, [background]);
+    const fill = contrast(wanted, background) >= 5.5 ? background : luminance(element.color) > 0.4 ? "1A1A1A" : "FFFFFF";
     elements.splice(index, 0, { type: "shape", shape: "roundRect", x: x - 0.1, y: element.y - 0.02, w: right - x + 0.2, h: lines.length * element.fontSize / 72 * element.lineHeight + 0.06, fill, opacity: 0.9, ...(element.build ? { build: element.build } : {}), ...(element.editKey ? { group: element.editKey } : {}) });
     const plate = textBackdrop(elements, index + 1, background);
-    element.color = legibleOn(element.color, plate);
+    element.color = legibleOn(fill === background ? wanted : element.color, plate);
     if (element.accent) element.accent = { ...element.accent, color: legibleOn(element.accent.color, plate) };
   }
 }

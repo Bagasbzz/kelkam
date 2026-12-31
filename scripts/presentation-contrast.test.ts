@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { KIT_TEMPLATES } from "../src/lib/presentation/kits.ts";
 import { contrast, sceneFor } from "../src/lib/presentation/design.ts";
-import { colorsBehind, legibleOn, MIN_CONTRAST, textContrast } from "../src/lib/presentation/legibility.ts";
+import { colorsBehind, legibleOn, MIN_CONTRAST, textContrast, textLines } from "../src/lib/presentation/legibility.ts";
 import type { SlideScene, TextElement } from "../src/lib/presentation/layout.ts";
 import { SAMPLE_SLIDES } from "../src/lib/presentation/sample-deck.ts";
 import { createStarterDeck, FRAME_STYLES, PALETTE_IDS, THEME_IDS, type DeckDesign, type PresentationDeck } from "../src/lib/presentation/model.ts";
@@ -59,4 +59,20 @@ test("warna yang sudah terbaca tidak diubah; warna di belakang mengikuti bentuk,
   assert.equal(colorsBehind([{ type: "image", fileId: "foto", role: "hero", alt: "", crop: "cover", ...box }], 1, "FFFFFF", [2, 2]), null);
   const scene = sceneFor(deckOf({ ...KIT_TEMPLATES[4].design, seed: 7 }), 0);
   assert.equal((scene.elements.find((element) => element.editKey === "title") as TextElement).color, "FFFFFF", "warna judul bawaan tetap");
+});
+
+test("hiasan kecil di ujung baris ikut dihitung: teks yang menimpanya tetap terbaca", () => {
+  const long = "Pengguna membuka aplikasi lalu memilih menu transaksi, mengisi nominal beserta kategori, dan menyimpan data ke perangkat; sistem kemudian memeriksa kelengkapan isian.";
+  for (const template of KIT_TEMPLATES) for (const index of [0, 1]) {
+    const slide = { ...SAMPLE_SLIDES[1], layout: "bullets" as const, body: [long, long, long, long] };
+    const deck = { id: "uji", title: "Uji", theme: "editorial" as const, design: { ...template.design, seed: 7 }, slides: [slide, { ...slide, id: "kedua" }] };
+    const scene = sceneFor(deck, index);
+    scene.elements.forEach((element, i) => {
+      if (element.type !== "text" || !element.lines.length || element.outline) return;
+      for (const line of textLines(element)) for (let u = 0; u <= 1; u += 0.01) for (const color of colorsBehind(scene.elements, i, scene.background, [line.x + line.w * u, line.y + line.h / 2]) ?? []) {
+        // Titik uji lebih rapat daripada titik yang diperiksa perender; tepi hiasan diberi kelonggaran kecil.
+        assert.ok(contrast(element.color, color) >= MIN_CONTRAST || contrast(element.accent?.color ?? element.color, color) >= MIN_CONTRAST, `${template.id} slide ${index + 1} ${element.editKey}: ${element.color} di atas ${color}`);
+      }
+    });
+  }
 });
