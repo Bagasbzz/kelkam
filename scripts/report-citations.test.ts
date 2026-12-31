@@ -95,7 +95,7 @@ test("IEEE uses stable global numbers across chapters, numeric ranges and audit"
   assert.match(result, /\[2\] Jones, B/);
   assert.ok(result.indexOf("[1] Smith") < result.indexOf("[2] Jones"));
   assert.deepEqual(Array.from(report.auditCitations("Hasil [2].", compact).citedNumbers), [2]);
-  assert.match(result, /\[9\]/);
+  assert.match(result, /\[butuh referensi: sitasi nomor 9\]/, "nomor tanpa sumber tidak ikut ke dokumen");
   assert.equal(report.countDistinctCitations("Hasil [1, 2-3] dan [2]."), 3);
   assert.match(report.citationInstructions(compact), /GLOBAL/);
   assert.doesNotMatch(report.citationInstructions(compact), /gunakan \(Nama, Tahun\)/);
@@ -241,4 +241,57 @@ test("message intake persists explicit follow-up intent before resuming a runnin
   assert.equal(brief.intent.outputMode, "literature_review");
   assert.equal(brief.intent.scope.targetWords, 250);
   assert.equal(brief.intent.citations.bibliography, false);
+});
+
+test("sitasi tanpa pasangan di sumber terpilih diperbaiki atau ditandai, tidak pernah direka", () => {
+  const compact = report.compactProject(project());
+  const fix = (text: string) => report.repairCitations(text, compact).markdown;
+  assert.equal(fix("Hasil (Smith, 2020; Putro, 2023)."), "Hasil (Smith, 2020).");
+  assert.equal(fix("Hasil (Putro, 2023)."), "Hasil [butuh referensi: Putro, 2023].");
+  assert.equal(fix("Hasil (Smith, 2021)."), "Hasil (Smith, 2020).", "tahun meleset satu tahun, sumbernya pasti");
+  assert.equal(fix("Hasil (Smith, 2015)."), "Hasil [butuh referensi: Smith, 2015].");
+  assert.equal(fix("Hasil [2] dan [9]."), "Hasil (Jones, 2021) dan [butuh referensi: sitasi nomor 9].");
+  assert.equal(fix("Menurut Putro (2023), hasil baik. Smith (2020) setuju."), "Menurut Putro [butuh referensi: Putro, 2023], hasil baik. Smith (2020) setuju.");
+  const clean = "Smith (2020) dan Jones (2021) sepakat (Smith, 2020). Kode `data[1]` berjalan.\n\n```\na[1] = b[2]\n```";
+  assert.equal(fix(clean), clean, "sitasi benar dan kode program tidak disentuh");
+  const repeated = fix("Hasil (Putro, 2023). Lalu [2].");
+  assert.equal(fix(repeated), repeated, "aman dijalankan berulang");
+});
+
+test("dokumen IEEE: nomor di luar daftar dibuang dan (Nama, Tahun) menjadi nomor", () => {
+  const compact = report.compactProject(project("full_report", { citationStyle: "IEEE" }));
+  const fix = (text: string) => report.repairCitations(text, compact).markdown;
+  assert.equal(fix("Hasil [1, 7]."), "Hasil [1].");
+  assert.equal(fix("Hasil (Jones, 2021)."), "Hasil [2].");
+  assert.equal(fix("Hasil [1], [2]."), "Hasil [1], [2].");
+  assert.match(fix("Hasil [7]."), /butuh referensi: sitasi nomor 7/);
+});
+
+test("laporan rakitan tidak memuat sitasi tanpa entri di daftar pustaka", () => {
+  const result = report.assembleReport(project(), ["Temuan (Smith, 2020; Putro, 2023). Lain (Budi, 2019)."]);
+  assert.doesNotMatch(result, /\(Putro, 2023\)|\(Budi, 2019\)|Catatan sitasi/);
+  assert.match(result, /\[butuh referensi: Budi, 2019\]/);
+  assert.match(result, /Smith Study/);
+});
+
+test("draf dengan [ISI DATA] atau klaim tanpa sumber berstatus belum lengkap beserta letaknya", () => {
+  const compact = report.compactProject(project());
+  const full = report.checkDraft("## Hasil\n\nNilai rata-rata 80 (Smith, 2020).\n\n```\n[ISI DATA contoh kode]\n```\n\n## Daftar Pustaka\n\nPutro (2019). Lama.", compact);
+  assert.equal(full.complete, true);
+  const check = report.checkDraft("## Hasil\n\nJumlah responden [ISI DATA jumlah responden].\n\n### Analisis\n\nMeningkat [butuh referensi: tren penjualan]. Lihat (Putro, 2023).", compact);
+  assert.equal(check.complete, false);
+  assert.equal(JSON.stringify(check.missingData), JSON.stringify([{ section: "Hasil", text: "jumlah responden" }]));
+  assert.equal(JSON.stringify(check.missingSources), JSON.stringify([{ section: "Analisis", text: "tren penjualan" }]));
+  assert.equal(check.unmatchedCitations.length, 1);
+  assert.match(report.draftCheckLines(check).join("\n"), /Data belum ada di "Hasil": jumlah responden/);
+});
+
+test("sumber yang baru disitasi saat revisi ditambahkan ke daftar pustaka, lampiran tetap di tempat", () => {
+  const compact = report.compactProject(project());
+  const before = report.assembleReport(project(), ["## Pendahuluan\n\nTemuan (Smith, 2020)."]) + "\n## Lampiran\n\nIsi lampiran.\n";
+  assert.doesNotMatch(before, /Jones Study/);
+  const after = report.syncBibliography(before.replace("(Smith, 2020)", "(Smith, 2020; Jones, 2021)"), compact);
+  assert.match(after, /## Daftar Pustaka[\s\S]*Jones Study[\s\S]*Smith Study[\s\S]*## Lampiran\n\nIsi lampiran/);
+  assert.equal(after.match(/Smith Study/g)?.length, 1);
+  assert.equal(report.syncBibliography(after, compact), after);
 });

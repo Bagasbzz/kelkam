@@ -9,7 +9,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { authenticateRequestFromCookie } from "@/lib/server/auth";
 import { ApiRequestError, publicErrorResponse, readJsonBody } from "@/lib/server/request-guards";
-import { getSessionState } from "@/lib/server/laporan/assistant";
+import { checkSessionDraft, getSessionState } from "@/lib/server/laporan/assistant";
 import { listImageJobs } from "@/lib/server/image-jobs";
 import type { VerifiedSource } from "@/lib/references/find-sources";
 import { sanitizePublicErrorText, toPublicAssistantMessage } from "@/lib/errors";
@@ -56,6 +56,7 @@ export async function GET(_req: Request, context: Ctx) {
       materials: state.materials.map((m) => ({ id: m.id, kind: m.kind, title: m.title, fileName: m.fileName, chars: m.content.length })),
       jobId: state.jobId,
       draft: state.draft,
+      incomplete: state.stage === "drafted" && checkSessionDraft(state)?.complete === false,
     },
     job,
     figures,

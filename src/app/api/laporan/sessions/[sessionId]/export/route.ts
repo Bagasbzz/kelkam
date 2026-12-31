@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { authenticateRequestFromCookie } from "@/lib/server/auth";
 import { ApiRequestError, enforceRateLimit, publicErrorResponse, readJsonBody } from "@/lib/server/request-guards";
-import { getSessionState } from "@/lib/server/laporan/assistant";
+import { checkSessionDraft, getSessionState } from "@/lib/server/laporan/assistant";
 import { exportSessionDocx } from "@/lib/server/laporan/export-docx";
+import { draftCheckLines } from "@/lib/report/generate-report";
 import { DOCX_PRESETS } from "@/utils/markdown-docx-exporter";
 
 export const runtime = "nodejs";
@@ -42,7 +43,9 @@ export async function POST(req: Request, context: Ctx) {
       diagrams: state.plan?.diagrams || [],
       figures: state.plan?.figures || [],
     });
-    return NextResponse.json({ success: true, ...exported }, { headers: NO_STORE });
+    // File tetap boleh diunduh, tetapi pengguna diberi tahu bagian yang belum lengkap (teks editor terbaru yang diperiksa).
+    const check = state.stage === "drafted" ? checkSessionDraft(state, body.draft) : null;
+    return NextResponse.json({ success: true, ...exported, incomplete: check && !check.complete ? draftCheckLines(check, 5) : [] }, { headers: NO_STORE });
   } catch (error) {
     const response = publicErrorResponse(error, "Gagal mengekspor laporan.");
     response.headers.set("Cache-Control", NO_STORE["Cache-Control"]);

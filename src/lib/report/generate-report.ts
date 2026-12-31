@@ -1443,6 +1443,8 @@ export function assembleReport(project: unknown, chapters: string[]) {
   // Bibliography is owned by assembly, not model output. Never use it as evidence of an in-text citation.
   let narrative = chapters.join("\n\n").replace(/^#{1,6}\s+(?:daftar pustaka(?: awal)?|referensi|references|bibliography)\s*\n[\s\S]*$/im, "").trim();
   if (compact.intent.diagrams === "omit") narrative = narrative.replace(/\[Gambar:[^\]]+\]/gi, "").trim();
+  // Sitasi yang tidak punya pasangan di sumber terpilih tidak pernah ikut ke dokumen.
+  if (compact.intent.citations.inline) narrative = repairCitations(narrative, compact).markdown;
   const body = /^#\s+/m.test(narrative) ? narrative : `# ${title}${narrative ? `\n\n${narrative}` : ""}`;
   const audit = auditCitations(narrative, compact);
   const used = citationOnly ? compact.references : compact.references.filter((reference) => audit.citedNumbers.includes(reference.number));
@@ -1455,6 +1457,139 @@ export function assembleReport(project: unknown, chapters: string[]) {
   // Nomor sub-bab mengikuti urutan bab; bagian tertentu yang diminta pengguna mempertahankan nomornya.
   if (compact.intent.outputMode === "full_report" && !compact.intent.scope.requestedSections.length) output = renumberSections(output);
   return `${output.trim()}\n`;
+}
+
+const BIBLIOGRAPHY_SPLIT = /^#{1,6}\s+(?:\d+(?:\.\d+)*\.?\s+)?(?:daftar pustaka|referensi|references|bibliography)\b[^\n]*$/im;
+const CITATION_NOTE = /^> \*\*Catatan (?:sitasi|referensi):\*\*[^\n]*\n?/gim;
+/** Data yang harus diisi pengguna ("[ISI DATA jumlah responden]") dan klaim yang belum punya sumber. */
+const MISSING_DATA = /\[ISI\b[^\]]*\]/gi;
+const MISSING_SOURCE = /\[butuh referensi:[^\]]*\]/gi;
+
+/** Isi narasi tanpa daftar pustaka dan catatan otomatis. */
+function splitBibliography(markdown: string) {
+  const match = BIBLIOGRAPHY_SPLIT.exec(markdown);
+  return match ? { narrative: markdown.slice(0, match.index), bibliography: markdown.slice(match.index) } : { narrative: markdown, bibliography: "" };
+}
+
+/**
+ * Cocokkan setiap sitasi dengan sumber terpilih lewat kode (0 token):
+ *  - gaya tertukar ("[2]" di dokumen APA, "(Nama, Tahun)" di IEEE) diubah ke gaya dokumen bila sumbernya pasti;
+ *  - tahun meleset satu tahun dari satu-satunya karya penulis itu dibetulkan;
+ *  - sitasi tanpa sumber dibuang bila kelompoknya masih punya sumber lain, selain itu diganti penanda
+ *    "[butuh referensi: ...]" supaya klaimnya terlihat belum didukung. Tidak ada sumber yang direka.
+ */
+export function repairCitations(markdown: string, compact: CompactProject): { markdown: string; repaired: number; unsupported: string[] } {
+  const numeric = isNumericStyle(compact);
+  const unsupported: string[] = [];
+  let repaired = 0;
+  const matched = (text: string) => auditCitations(text, compact).unmatched.length === 0;
+  const label = (reference: CompactReference) => {
+    const surname = authorSurname(reference.authors.find((name) => authorSurname(name)) || "") || reference.citation.match(/^([\p{L}'\u2019-]+)/u)?.[1] || "";
+    return surname && reference.year ? { name: reference.authors.length > 2 ? `${surname} et al.` : surname, year: reference.year } : null;
+  };
+  const marker = (text: string) => { unsupported.push(text); return `[butuh referensi: ${text}]`; };
+  /** Sumber yang pasti dimaksud oleh nama + tahun; null bila tidak ada atau ambigu. */
+  const resolve = (surname: string, year: string) => {
+    const same = compact.references.filter((reference) => citationKey(reference).surname === nameKey(surname));
+    const exact = same.filter((reference) => citationKey(reference).year === year.toLowerCase());
+    if (exact.length === 1) return exact[0];
+    return !exact.length && same.length === 1 && Math.abs(parseInt(citationKey(same[0]).year, 10) - parseInt(year, 10)) <= 1 ? same[0] : null;
+  };
+  const fixText = (text: string) => text
+    .replace(/\(([^()\n]{1,600})\)/g, (whole, inner: string) => {
+      const wrapped = authorYearCitations(whole);
+      if (!wrapped.length || (!numeric && matched(whole))) return whole;
+      const kept: string[] = [], numbers: number[] = [], lost: string[] = [];
+      for (const part of inner.split(";").map((item) => item.trim())) {
+        const found = authorYearCitations(`(${part})`)[0];
+        if (!found) { kept.push(part); continue; }
+        if (!numeric && matched(`(${part})`)) { kept.push(part); continue; }
+        const source = resolve(found.surname, found.year);
+        if (source && numeric) numbers.push(source.number);
+        else if (source) kept.push(part.replace(/(?:19|20)\d{2}[a-z]?/i, source.year));
+        else { lost.push(found.label); continue; }
+        repaired += 1;
+      }
+      const parts = [...(kept.length ? [`(${kept.join("; ")})`] : []), ...(numbers.length ? [`[${[...new Set(numbers)].join(", ")}]`] : [])];
+      if (parts.length) { if (lost.length) repaired += lost.length; return parts.join(" "); }
+      return marker(lost.join("; "));
+    })
+    .replace(/([\p{L}'\u2019-]+(?:\s+(?:et al\.?|dkk\.?)|\s*(?:&|dan|and)\s*[\p{L}'\u2019-]+)?\s*)\(((?:19|20)\d{2}[a-z]?)\)/giu, (whole, name: string, year: string, offset: number, all: string) => {
+      const context = all.slice(Math.max(0, offset - 300), offset) + whole;
+      const found = authorYearCitations(context).at(-1);
+      if (!found || !context.endsWith(whole) || (!numeric && matched(whole))) return whole;
+      if (!numeric && authorYearCitations(context).length && matched(context.slice(context.lastIndexOf(". ") + 1))) return whole;
+      const source = resolve(found.surname, year);
+      if (source) { repaired += 1; return numeric ? `${name}[${source.number}]` : `${name}(${source.year})`; }
+      return `${name}${marker(found.label)}`;
+    })
+    .replace(/\[((?:\d{1,3}\s*(?:[-\u2013]\s*\d{1,3})?)(?:\s*,\s*\d{1,3}(?:\s*[-\u2013]\s*\d{1,3})?)*)\](?!\()/g, (whole) => {
+      const numbers = numericCitations(whole);
+      if (!numbers.length) return whole;
+      const sources = numbers.flatMap((number) => compact.references.find((reference) => reference.number === number) ?? []);
+      if (numeric && sources.length === numbers.length) return whole;
+      if (numeric && sources.length) { repaired += 1; return `[${sources.map((source) => source.number).join(", ")}]`; }
+      const labels = numeric ? [] : sources.flatMap((source) => label(source) ?? []);
+      if (labels.length) { repaired += 1; return `(${labels.map((item) => `${item.name}, ${item.year}`).join("; ")})`; }
+      return marker(`sitasi nomor ${numbers.join(", ")}`);
+    });
+  // Kode program tidak disentuh: "data[1]" bukan sitasi.
+  const output = markdown.split(/(```[\s\S]*?```|`[^`\n]*`)/g).map((part, index) => index % 2 ? part : fixText(part)).join("");
+  return { markdown: output, repaired, unsupported };
+}
+
+/** Tambahkan entri pustaka untuk sumber yang baru disitasi (setelah revisi). Entri yang sudah ada tidak diubah. */
+export function syncBibliography(markdown: string, compact: CompactProject): string {
+  if (!compact.intent.citations.bibliography || !compact.intent.citations.inline) return markdown;
+  const { narrative, bibliography } = splitBibliography(markdown.replace(CITATION_NOTE, ""));
+  const cited = new Set(auditCitations(narrative, compact).citedNumbers);
+  const listed = nameKey(bibliography);
+  const missing = compact.references.filter((reference) => cited.has(reference.number) && !(reference.title && listed.includes(nameKey(reference.title)))).map((reference) => referenceEntry(reference, compact));
+  if (!missing.length) return `${narrative}${bibliography}`;
+  if (!bibliography) return `${narrative.trimEnd()}\n\n## Daftar Pustaka\n\n${missing.join("\n\n")}\n`;
+  const [heading, ...rest] = bibliography.split("\n");
+  // Lampiran setelah daftar pustaka tetap di tempatnya.
+  const after = rest.findIndex((line) => /^#{1,6}\s+/.test(line));
+  const entries = (after < 0 ? rest : rest.slice(0, after)).join("\n").split(/\n\s*\n/).map((entry) => entry.trim()).filter(Boolean);
+  const all = [...entries, ...missing];
+  if (isNumericStyle(compact)) all.sort((a, b) => (Number(/^\[(\d+)\]/.exec(a)?.[1]) || 9999) - (Number(/^\[(\d+)\]/.exec(b)?.[1]) || 9999));
+  else all.sort(new Intl.Collator("id").compare);
+  return `${narrative}${heading}\n\n${all.join("\n\n")}\n${after < 0 ? "" : `\n${rest.slice(after).join("\n")}`}`;
+}
+
+export interface DraftCheck {
+  /** false = "Draf belum lengkap": masih ada sitasi tanpa sumber atau data yang harus diisi pengguna. */
+  complete: boolean;
+  unmatchedCitations: string[];
+  missingData: Array<{ section: string; text: string }>;
+  missingSources: Array<{ section: string; text: string }>;
+}
+
+/** Pemeriksaan sebelum ekspor dan setelah revisi, memakai teks draft terbaru. */
+export function checkDraft(markdown: string, compact: CompactProject): DraftCheck {
+  const { narrative } = splitBibliography(markdown.replace(CITATION_NOTE, ""));
+  const missingData: DraftCheck["missingData"] = [], missingSources: DraftCheck["missingSources"] = [];
+  let section = "";
+  let fence = false;
+  for (const line of narrative.split("\n")) {
+    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    if (fence) continue;
+    section = /^#{2,4}\s+(.+)$/.exec(line)?.[1].trim() ?? section;
+    for (const [text] of line.matchAll(MISSING_DATA)) missingData.push({ section, text: text.slice(1, -1).replace(/^ISI(?: DATA)?\s*:?\s*/i, "").trim().slice(0, 160) || "data belum diisi" });
+    for (const [text] of line.matchAll(MISSING_SOURCE)) missingSources.push({ section, text: text.slice(17, -1).trim().slice(0, 160) });
+  }
+  const unmatchedCitations = compact.intent.citations.inline ? auditCitations(narrative.replace(/```[\s\S]*?```|`[^`\n]*`/g, ""), compact).unmatched : [];
+  return { complete: !missingData.length && !missingSources.length && !unmatchedCitations.length, unmatchedCitations, missingData, missingSources };
+}
+
+/** Daftar singkat untuk pesan ke pengguna. */
+export function draftCheckLines(check: DraftCheck, limit = 8): string[] {
+  const lines = [
+    ...check.missingData.map((item) => `Data belum ada${item.section ? ` di "${item.section}"` : ""}: ${item.text}`),
+    ...check.missingSources.map((item) => `Belum ada sumber${item.section ? ` di "${item.section}"` : ""}: ${item.text}`),
+    ...check.unmatchedCitations.map((item) => `Sitasi tanpa sumber terpilih: ${item}`),
+  ];
+  return lines.length > limit ? [...lines.slice(0, limit), `dan ${lines.length - limit} hal lain`] : lines;
 }
 
 /**

@@ -18,7 +18,7 @@ import { startImageJob, listImageJobs } from "@/lib/server/image-jobs";
 import { findVerifiedSources, JOURNAL_REQUIREMENT_LABEL, type JournalRequirement, type SourceKind, type VerifiedSource } from "@/lib/references/find-sources";
 import { enrichSourcesWithFullText } from "@/lib/references/fetch-fulltext";
 import { startReportJob, getReportJob, extractDiagramArtifacts, type ReportJob, type ReportDiagramArtifact } from "@/lib/report/report-jobs";
-import { assembleReport, compactProject, generateChapter, summarizeChapter, type ChapterInput } from "@/lib/report/generate-report";
+import { assembleReport, checkDraft, compactProject, draftCheckLines, generateChapter, repairCitations, syncBibliography, type DraftCheck, summarizeChapter, type ChapterInput } from "@/lib/report/generate-report";
 import { diagramToSvg, summarizeDiagram } from "@/lib/uml/render-svg";
 import { resolveLaneWidth } from "@/lib/uml/theme";
 import type { DiagramEdge, DiagramNode } from "@/lib/types/diagram";
@@ -283,6 +283,34 @@ function briefComplete(b: ReportBrief) {
 }
 
 /** Payload project yang dimengerti `startReportJob`/`compactProject`. */
+/** Sumber tercentang dalam bentuk yang dipakai penulis bab, auditor, dan pemeriksa sitasi. */
+function projectReferences(sources: VerifiedSource[]) {
+  return selectedSources(sources).map((s) => ({
+    id: s.id, doi: s.doi || s.doiUrl, verified: typeof s.verified === "boolean" ? s.verified : s.doiVerified,
+    authors: s.authors, year: s.year, title: s.title, venue: s.venue,
+    kind: s.kind || "journal", publisher: s.publisher || "",
+    query: s.title,
+    purpose: s.venue,
+    citation: s.citationApa,
+    url: s.doiUrl || s.url || "",
+    pdfUrl: s.pdfUrl || "",
+    abstract: s.abstract,
+    readLevel: s.readLevel,
+    fullText: s.fullText || "",
+  }));
+}
+
+/** Periksa draft sesi terhadap sumber yang sedang tercentang (tanpa AI). null bila belum ada draft. */
+export function checkSessionDraft(state: Pick<SessionState, "brief" | "sources" | "draft">, draft = state.draft): DraftCheck | null {
+  if (!draft?.trim()) return null;
+  return checkDraft(draft, compactProject({ intent: normalizeReportIntent(state.brief.intent), citationStyle: state.brief.citationStyle || "APA", references: projectReferences(state.sources) }));
+}
+
+const INCOMPLETE_NOTE = "Status dokumen: DRAF BELUM LENGKAP. Sampaikan status ini, lalu tanyakan data yang kurang satu per satu ke pengguna. Jangan mengarang data atau sumber, dan jangan menyebut laporan sudah jadi. Setelah pengguna menjawab, isi lewat reviseSection; untuk klaim tanpa sumber, cari sumber dengan findSources atau tulis ulang kalimatnya.";
+const checkResult = (check: DraftCheck | null) => check && !check.complete
+  ? { status: "Draf belum lengkap", perluDilengkapi: draftCheckLines(check, 12), arahan: INCOMPLETE_NOTE }
+  : { status: "Draf lengkap" };
+
 async function buildProjectPayload(session: { id: string; ownerId: string; brief: ReportBrief; plan: ReportPlan; sources: VerifiedSource[]; materials: SessionMaterial[] }) {
   const b = session.brief;
   const intent = normalizeReportIntent(b.intent);
@@ -336,19 +364,7 @@ async function buildProjectPayload(session: { id: string; ownerId: string; brief
     figures,
     tables: session.plan.tables.map((t) => ({ id: t.id, title: t.title, purpose: t.purpose, columns: t.columns, sectionId: t.sectionId })),
     researchMatrix: session.plan.researchMatrix,
-    references: selectedSources(session.sources).map((s) => ({
-      id: s.id, doi: s.doi || s.doiUrl, verified: typeof s.verified === "boolean" ? s.verified : s.doiVerified,
-      authors: s.authors, year: s.year, title: s.title, venue: s.venue,
-      kind: s.kind || "journal", publisher: s.publisher || "",
-      query: s.title,
-      purpose: s.venue,
-      citation: s.citationApa,
-      url: s.doiUrl || s.url || "",
-      pdfUrl: s.pdfUrl || "",
-      abstract: s.abstract,
-      readLevel: s.readLevel,
-      fullText: s.fullText || "",
-    })),
+    references: projectReferences(session.sources),
     // Konteks untuk auditor akhir (final-review.ts): permintaan asli pengguna + preferensi brief.
     auditContext: intent.outputMode === "citations_only" ? undefined : {
       language: b.language || "id",
@@ -930,12 +946,15 @@ async function runTool(state: SessionState, name: string, args: Record<string, u
       let revised = out.content.trim();
       const lost = keepPlaceholders.filter((p) => !revised.includes(p));
       if (lost.length) revised = `${revised}\n\n${lost.join("\n\n")}`;
-      const next = [...lines.slice(0, sec.start), revised, "", ...lines.slice(end)].join("\n");
+      // Audit lagi setelah revisi: sitasi baru dicocokkan dengan sumber terpilih dan daftar pustaka diperbarui.
+      const compact = compactProject(payload);
+      if (compact.intent.citations.inline) revised = repairCitations(revised, compact).markdown;
+      const next = syncBibliography([...lines.slice(0, sec.start), revised, "", ...lines.slice(end)].join("\n"), compact);
       const intent = normalizeReportIntent(state.brief.intent);
       state.draft = intent.outputMode === "full_report" && !intent.scope.requestedSections.length ? renumberSections(next) : next;
       await persist(state);
       events.push(`Bagian "${sec.title}" direvisi`);
-      return { ok: true, section: sec.title, preview: out.content.slice(0, 600), next: "Panggil exportDocx agar user menerima file terbaru." };
+      return { ok: true, section: sec.title, preview: revised.slice(0, 600), ...checkResult(checkSessionDraft(state)), next: "Panggil exportDocx agar user menerima file terbaru." };
     }
     case "exportDocx": {
       if (!state.draft) return { error: "Belum ada draft." };
@@ -959,6 +978,7 @@ async function runTool(state: SessionState, name: string, args: Record<string, u
         missingImages: exported.missingImages,
         missingImageTitles: exported.missingImageTitles,
         pendingFigureTitles: exported.pendingFigureTitles,
+        ...checkResult(checkSessionDraft(state)),
         note: "Tempel downloadMarkdown apa adanya di jawaban. Jika ada gambar hilang/masih diproses, sebutkan judulnya dan jangan klaim file sudah lengkap. Ingatkan user melakukan Update Field di Word untuk daftar isi/gambar/tabel.",
       };
     }
@@ -1106,6 +1126,10 @@ async function announceJobDone(state: SessionState, job: ReportJob) {
       fileLine = "File DOCX otomatis gagal dibuat; gunakan tombol **Unduh DOCX** di tab Draft.";
     }
 
+    const check = checkSessionDraft(state);
+    const checkLines = check && !check.complete
+      ? ["**Draf belum lengkap.** Bagian berikut membutuhkan data atau sumber dari Anda, dan sengaja tidak diisi dengan karangan:", ...draftCheckLines(check).map((line) => `- ${line}`), "", "Kirim datanya lewat chat, nanti saya masukkan ke bagian yang sesuai.", ""]
+      : [];
     const review = job.review;
     const reviewLines = !review ? [] : review.status === "lulus"
       ? [`**Lolos audit akhir.** Auditor AI memeriksa dokumen utuh terhadap permintaanmu${review.fixes ? ` dan ${review.fixes} bab sudah diperbaiki sebelum dikirim` : ""}.`, ""]
@@ -1116,8 +1140,9 @@ async function announceJobDone(state: SessionState, job: ReportJob) {
         "",
       ];
     const content = [
-      `Laporan **${title}** selesai disusun: ${chapterCount} bab, ${diagramsDone} diagram, ±${words.toLocaleString("id-ID")} kata.`,
+      `${checkLines.length ? "Draf laporan" : "Laporan"} **${title}** ${checkLines.length ? "sudah ditulis" : "selesai disusun"}: ${chapterCount} bab, ${diagramsDone} diagram, ±${words.toLocaleString("id-ID")} kata.`,
       "",
+      ...checkLines,
       ...reviewLines,
       fileLine,
       "",

@@ -44,14 +44,14 @@ const MATERIAL_ACCEPT = [
 
 const getErrorMessage = (e: unknown) => baseErrorMessage(e, "Terjadi kesalahan.");
 
-interface SessionSummary { id: string; title: string | null; stage: string; jobId: string | null; updatedAt: string }
+interface SessionSummary { id: string; title: string | null; stage: string; jobId: string | null; updatedAt: string; incomplete?: boolean }
 interface ChatMessage { id: string; role: "user" | "assistant"; content: string; toolCalls?: { tools?: string[]; events?: string[]; runId?: string; status?: AgentRunPublic["status"]; error?: string } | null }
 interface MaterialSummary { id: string; kind: string; title: string; fileName?: string; chars: number }
 interface PendingAttachment { id: string; file: File; preview: string | null }
 interface FigureJob { id: string; status: "queued" | "running" | "done" | "failed"; title: string; prompt: string; fileId: string | null; url: string | null; error: string | null; createdAt: string }
 interface SessionDetail {
   id: string; title: string | null; stage: string; brief: ReportBrief; plan: ReportPlan | null;
-  sources: VerifiedSource[]; materials: MaterialSummary[]; jobId: string | null; draft: string | null;
+  sources: VerifiedSource[]; materials: MaterialSummary[]; jobId: string | null; draft: string | null; incomplete?: boolean;
 }
 type Tab = "rencana" | "sumber" | "bahan" | "gambar" | "draft";
 
@@ -65,6 +65,7 @@ const isDesktop = () => typeof window !== "undefined" && window.matchMedia("(min
 const isNarrowDesktop = () => typeof window !== "undefined" && window.matchMedia("(max-width: 1279px)").matches;
 
 const STAGE_LABEL: Record<string, string> = { intake: "Ngobrol", planned: "Rencana siap", executing: "Menulis", drafted: "Draft jadi" };
+const stageLabel = (session: { stage: string; incomplete?: boolean }) => session.stage === "drafted" && session.incomplete ? "Draf belum lengkap" : STAGE_LABEL[session.stage] || session.stage;
 const PDF_LABEL: Record<string, string> = { verified: "PDF terbuka", landing_page: "Halaman penerbit", closed: "Berbayar", broken: "Tautan rusak", unknown: "PDF ?" };
 /** Warna label jenis sumber (tab Sumber). */
 const KIND_BADGE: Record<SourceKind, string> = {
@@ -475,7 +476,7 @@ export default function LaporanPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ draft: detail.draft, preset }),
       });
-      const data = (await res.json().catch(() => null)) as { success?: boolean; error?: string; url?: string; name?: string; missingImageTitles?: string[]; pendingFigureTitles?: string[] } | null;
+      const data = (await res.json().catch(() => null)) as { success?: boolean; error?: string; url?: string; name?: string; missingImageTitles?: string[]; pendingFigureTitles?: string[]; incomplete?: string[] } | null;
       if (!res.ok || !data?.success || !data.url) throw new Error(data?.error || "Gagal membuat DOCX.");
       const link = document.createElement("a");
       link.href = data.url;
@@ -486,6 +487,7 @@ export default function LaporanPage() {
       const notes = [
         data.missingImageTitles?.length ? `${data.missingImageTitles.length} gambar belum tersedia: ${data.missingImageTitles.slice(0, 3).join(", ")}` : "",
         data.pendingFigureTitles?.length ? `${data.pendingFigureTitles.length} ilustrasi masih diproses` : "",
+        data.incomplete?.length ? `draf belum lengkap. ${data.incomplete.join("; ")}` : "",
       ].filter(Boolean);
       if (notes.length) setError(`DOCX dibuat, tetapi ${notes.join("; ")}.`);
     } catch (e) { setError(getErrorMessage(e)); }
@@ -578,7 +580,7 @@ export default function LaporanPage() {
           <div key={s.id} className={`group flex items-center gap-2 rounded-xl px-3 py-2.5 text-[15px] ${s.id === activeId ? "bg-slate-900 text-white" : "hover:bg-slate-100"}`}>
             <button type="button" onClick={() => { setActiveId(s.id); setSheet(null); }} className="min-w-0 flex-1 text-left">
               <div className="truncate font-semibold">{s.title || "Tanpa judul"}</div>
-              <div className={`text-xs ${s.id === activeId ? "text-slate-300" : "text-slate-500"}`}>{STAGE_LABEL[s.stage] || s.stage}</div>
+              <div className={`text-xs ${s.id === activeId ? "text-slate-300" : "text-slate-500"}`}>{stageLabel(s)}</div>
             </button>
             <button type="button" onClick={() => deleteSession(s.id)} className="-mr-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg opacity-60 hover:bg-black/5 group-hover:opacity-100 lg:h-8 lg:w-8 lg:opacity-0" title="Hapus" aria-label="Hapus sesi"><Trash2 className="h-4 w-4" /></button>
           </div>
@@ -842,7 +844,7 @@ export default function LaporanPage() {
     </div>
   );
 
-  const stageBadge = detail && <span className="shrink-0 whitespace-nowrap rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600 sm:px-3">{STAGE_LABEL[detail.stage] || detail.stage}</span>;
+  const stageBadge = detail && <span className="shrink-0 whitespace-nowrap rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600 sm:px-3">{stageLabel(detail)}</span>;
 
   return (
     <div className="flex h-[calc(100dvh-72px)] flex-col bg-slate-50">

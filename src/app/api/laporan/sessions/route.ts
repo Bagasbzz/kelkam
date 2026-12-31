@@ -22,7 +22,12 @@ export async function GET() {
     take: 30,
     select: { id: true, title: true, stage: true, jobId: true, createdAt: true, updatedAt: true },
   });
-  return NextResponse.json({ success: true, sessions }, NO_STORE);
+  // Penanda [ISI ...] dan [butuh referensi: ...] cukup dicari di database, tanpa memuat isi draft.
+  const incomplete = new Set((await prisma.reportSession.findMany({
+    where: { id: { in: sessions.filter((session) => session.stage === "drafted").map((session) => session.id) }, OR: [{ draft: { contains: "[ISI " } }, { draft: { contains: "[butuh referensi" } }] },
+    select: { id: true },
+  })).map((session) => session.id));
+  return NextResponse.json({ success: true, sessions: sessions.map((session) => ({ ...session, incomplete: incomplete.has(session.id) })) }, NO_STORE);
 }
 
 export async function POST(req: Request) {
