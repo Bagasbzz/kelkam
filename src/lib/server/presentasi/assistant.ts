@@ -136,6 +136,13 @@ export const presentasiAgentDriver: AgentDriver = {
           }
           const result = await finishDraftDeck(ctx.run.ownerId, ctx.run.sessionId, ctx.run.id, ctx.claimToken, evidenceFrom(ctx.messages));
           if (result.success) ctx.emit("Proposal presentasi siap ditinjau. Deck aktif belum diubah.");
+          if ("visualRejected" in result) {
+            ctx.emit("Pemeriksaan visual menemukan slide yang bermasalah, slide itu diperbaiki dulu");
+            // Draft yang sama tidak dibayar auditnya dua kali bila AI memanggil finishDeck tanpa memperbaiki slide.
+            const latest = await readDeckAuditRound(ctx.run.ownerId, ctx.run.sessionId, ctx.run.id);
+            await saveDeckAuditRound(ctx.run.ownerId, ctx.run.sessionId, ctx.run.id, { ...latest.meta, deckAuditReminded: false }, latest.round, note, latest.slides);
+            return { success: false, error: result.error };
+          }
           return note ? { ...result, auditAkhir: `${note} Sampaikan catatan ini apa adanya di jawaban akhir.` } : result;
         } catch (error) {
           if (error instanceof PresentationError) return { success: false, error: error.message };
@@ -153,8 +160,8 @@ export const presentasiAgentDriver: AgentDriver = {
     if (!parsed.success) return { success: false, error: "Format hasil ditolak. Periksa batas panjang teks dan field yang diwajibkan." };
     try {
       const result = await commitPresentationRun(ctx.run.ownerId, ctx.run.sessionId, ctx.run.id, "deck" in parsed.data ? parsed.data.deck : parsed.data.slide, ctx.claimToken);
-      ctx.emit("Proposal presentasi siap ditinjau. Deck aktif belum diubah.");
-      return result;
+      ctx.emit(result.success ? "Proposal presentasi siap ditinjau. Deck aktif belum diubah." : "Pemeriksaan visual menemukan slide yang bermasalah, slide itu diperbaiki dulu");
+      return result.success ? result : { success: false, error: "error" in result ? result.error : "Hasil belum dapat disimpan." };
     } catch (error) {
       if (error instanceof PresentationError) return { success: false, error: error.message };
       throw error;

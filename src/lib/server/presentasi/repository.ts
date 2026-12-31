@@ -7,7 +7,7 @@ import { deckSchema, slideSchema, type PresentationDeck, type PresentationSlide,
 import { assertRevision, enforceAiDeck, generateSchema, reviseSchema, chatTurnSchema, nextEnvelope, PresentationError, projectPayload, readEnvelope, planInputSchema, MAX_CHAT_CONTENT, MAX_CHAT_MESSAGES, MAX_CHAT_SLIDES, MAX_PRESENTATION_MATERIALS, MAX_SOURCE_FIGURES, type PresentationChatMessage, type PresentationEnvelope, type PresentationPlanInput, type RunOperation } from "./state";
 import { declinesAiImages, type AiImagePreference } from "@/lib/presentation/ai-images";
 import { IMAGE_LAYOUTS, withoutArt } from "@/lib/presentation/image-layout";
-import { splitCrowdedSlides } from "@/lib/presentation/split-slides";
+import { checkSlideVisual, settleVisuals, visualFixMessage } from "@/lib/presentation/visual-check";
 import { fitArtLayouts, releasedArtNote, releaseInvalidArt, validatePresentationArt } from "./art";
 import { STYLE_EXAMPLES } from "@/lib/presentation/design";
 import { deckDesignSchema, type DeckDesign } from "@/lib/presentation/model";
@@ -484,6 +484,9 @@ export async function finishDraftDeck(ownerId: string, projectId: string, runId:
   };
 }
 
+/** Batas permintaan perbaikan tampilan ke AI; setelah itu deck diserahkan dengan catatan (sama dengan aturan audit K17). */
+const MAX_VISUAL_ROUNDS = 2;
+
 export async function commitPresentationRun(ownerId: string, projectId: string, runId: string, output: unknown, claimToken: string, evidenceText = "") {
   const ownLogo = await profileLogo(ownerId);
   return prisma.$transaction(async (tx) => {
@@ -544,14 +547,26 @@ export async function commitPresentationRun(ownerId: string, projectId: string, 
     const { slides, design, released } = await releaseInvalidArt(ownerId, projectId, deck, state.deck, tx, allowed);
     deck = { ...deck, slides: await fitArtLayouts(ownerId, slides, state.deck), ...(design ? { design } : {}) };
     let plan = state.plan;
-    if (operation.operation !== "revise") {
-      const numbered = deck.slides;
-      const split = splitCrowdedSlides(deck, MAX_CHAT_SLIDES, (slide) => JSON.stringify(slide) === JSON.stringify(state.deck.slides.find((item) => item.id === slide.id)));
-      if (split.length !== numbered.length || split.some((slide, i) => slide !== numbered[i])) {
-        deck = { ...deck, slides: split };
-        // Usulan gambar memakai nomor slide; ikat ke id sebelum nomor bergeser karena slide dipecah.
-        if (plan?.images) plan = { ...plan, images: plan.images.map((image) => image.jobId || !numbered[image.slide - 1] ? image : { ...image, slideId: numbered[image.slide - 1].id }) };
-      }
+    // Pemeriksaan visual: hanya slide yang diubah AI, kecuali tampilannya berganti sehingga semua slide disusun ulang.
+    const revise = operation.operation === "revise";
+    const sameLook = JSON.stringify([deck.design, deck.theme, deck.palette, deck.artDirection]) === JSON.stringify([state.deck.design, state.deck.theme, state.deck.palette, state.deck.artDirection]);
+    const untouched = new Set(state.deck.slides.map((slide) => JSON.stringify(slide)));
+    const numbered = deck.slides;
+    const settled = settleVisuals(deck, MAX_CHAT_SLIDES, (slide) => (revise || sameLook) && untouched.has(JSON.stringify(slide)), { split: !revise, fixable: !revise || operation.preserve !== "design" });
+    const visualRounds = typeof meta.visualRounds === "number" ? meta.visualRounds : 0;
+    // Posisi yang diatur pengguna dan diminta tetap: masalah yang sudah ada sebelum revisi bukan urusan AI.
+    if (revise && operation.preserve === "design") {
+      const known = new Set(checkSlideVisual(state.deck, state.deck.slides.findIndex((slide) => slide.id === operation.slideId)).map((issue) => issue.message));
+      settled.remaining = settled.remaining.filter((issue) => !known.has(issue.message));
+    }
+    if (settled.remaining.length && visualRounds < MAX_VISUAL_ROUNDS) {
+      await tx.agentRun.updateMany({ where: { id: runId, ownerId, kind: "presentasi", sessionId: projectId }, data: { meta: { ...meta, visualRounds: visualRounds + 1 } as Prisma.InputJsonValue } });
+      return { success: false, visualRejected: true, error: visualFixMessage(settled.slides, settled.remaining) };
+    }
+    if (settled.slides.some((slide, i) => slide !== numbered[i])) {
+      deck = { ...deck, slides: settled.slides };
+      // Usulan gambar memakai nomor slide; ikat ke id sebelum nomor bergeser karena slide dipecah.
+      if (plan?.images && settled.slides.length !== numbered.length) plan = { ...plan, images: plan.images.map((image) => image.jobId || !numbered[image.slide - 1] ? image : { ...image, slideId: numbered[image.slide - 1].id }) };
     }
     await validatePresentationArt(ownerId, projectId, deck, state.deck, tx, "generated", allowed);
     const proposedRevision = state.revision + 1;
@@ -561,6 +576,7 @@ export async function commitPresentationRun(ownerId: string, projectId: string, 
       data: { meta: { ...meta, proposedRevision, baseRevision: state.revision } as Prisma.InputJsonValue },
     });
     return { success: true, revision: proposedRevision, alreadyCommitted: false, staged: true,
+      ...(settled.remaining.length ? { catatanVisual: `Diserahkan setelah ${MAX_VISUAL_ROUNDS} kali perbaikan, tetapi masih ada masalah tampilan: ${settled.remaining.map((issue) => `slide ${settled.slides.findIndex((slide) => slide.id === issue.slideId) + 1}: ${issue.message}`).join(" ").slice(0, 900)} Sampaikan ke pengguna apa adanya.` } : {}),
       ...(released.length ? { gambarDilepas: `Deck tersimpan, tetapi gambar dilepas dari ${releasedArtNote(released)}. Sampaikan ke pengguna. Jangan menulis ulang slide lain.` } : {}) };
   });
 }
@@ -569,7 +585,7 @@ export function parseRunOperation(meta: Record<string, unknown>): RunOperation {
   // Field yang ditulis server ke meta run (tanda terima, draft, putaran audit) bukan bagian operasi.
   // 2026-11-30: deckAuditRound/deckAuditNote dulu tidak dibuang, sehingga skema strict menolak meta setelah audit
   // pertama meminta perbaikan; system prompt, finishDeck, dan onFinish gagal dan run berakhir "Layanan AI belum dapat…".
-  const { operation, committedRevision: _receipt, proposedRevision: _proposalReceipt, draft: _draft, deckAuditRound: _round, deckAuditNote: _note, deckAuditHash: _hash, deckAuditReminded: _reminded, ...input } = meta;
+  const { operation, committedRevision: _receipt, proposedRevision: _proposalReceipt, draft: _draft, deckAuditRound: _round, deckAuditNote: _note, deckAuditHash: _hash, deckAuditReminded: _reminded, visualRounds: _visual, ...input } = meta;
   void _receipt;
   void _proposalReceipt;
   void _draft;
@@ -577,6 +593,7 @@ export function parseRunOperation(meta: Record<string, unknown>): RunOperation {
   void _note;
   void _hash;
   void _reminded;
+  void _visual;
   if (operation === "generate") return { operation, ...generateSchema.parse(input) };
   if (operation === "revise") return { operation, ...reviseSchema.parse(input) };
   if (operation === "chat") return { operation, ...chatTurnSchema.parse(input) };
