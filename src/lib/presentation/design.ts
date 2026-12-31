@@ -4,6 +4,7 @@ import { drawBackdrop, drawMotif, glyphPoints, styleGenes, type MotifColors } fr
 
 import { contrast, luminance, mix, readableOn } from "./color";
 import { noDash, splitLabel } from "./content";
+import { ensureLegible } from "./legibility";
 import { KIT_TEMPLATES, layoutKitSlide } from "./kits";
 export { contrast, luminance, mix, noDash, splitLabel };
 
@@ -503,6 +504,7 @@ export function layoutDesignedSlide(slide: PresentationSlide, design: DeckDesign
   }
 
   applyAdjustments(elements, slide, (element) => textSizes.get(element) ?? element.fontSize);
+  ensureLegible(elements, t.background);
   for (const element of elements) {
     if (element.type === "text" && element.editKey && element.fontSize < 14 && (textSizes.get(element) ?? 0) >= 18 && !issues.some((issue) => issue.code === "small-text")) {
       issues.push({ slideId: slide.id, code: "small-text", severity: "warning", message: "Teks diperkecil agar muat. Ringkas isi atau perbesar kotaknya agar nyaman dibaca." });

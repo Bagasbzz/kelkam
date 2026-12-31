@@ -15,6 +15,7 @@ import { applyAdjustments, fitText, fontLeading, SLIDE_HEIGHT as H, SLIDE_WIDTH 
 import { FONT_PAIRS, inspectSlide, type DeckDesign, type KitId, type PresentationFont, type PresentationSlide, type SlideEditTarget } from "./model";
 import { captionAndPoints } from "./image-layout";
 import * as S from "./kit-shapes";
+import { ensureLegible, legibleOn, MIN_CONTRAST } from "./legibility";
 
 type Align = TextElement["align"];
 type Role = "cover" | "section" | "content" | "closing";
@@ -22,6 +23,8 @@ type Role = "cover" | "section" | "content" | "closing";
 export interface KitTokens {
   primary: string; accent: string; bg: string; surface: string; text: string; muted: string;
   deep: string; soft: string; pale: string; onPrimary: string; onAccent: string; onSurface: string; accentText: string;
+  /** Ujung gradien dari `primary` dan warna teks yang terbaca di seluruh gradien itu. */
+  gradientTo: string; onGradient: string;
   dark: boolean; heading: PresentationFont; body: PresentationFont; headingBold: boolean;
 }
 
@@ -33,7 +36,16 @@ function tokens(design: DeckDesign): KitTokens {
   if (contrast(text, surface) < 4.5 && contrast(readableOn(surface, text), surface) < 4.5) surface = dark ? mix(bg, "FFFFFF", 0.1) : "FFFFFF";
   const pair = FONT_PAIRS[design.fonts];
   const muted = contrast(mix(text, bg, 0.3), bg) >= 4.5 ? mix(text, bg, 0.3) : text;
+  // Aksen yang terlalu berbeda dari warna utama membuat teks di atas gradien tidak terbaca di salah satu ujungnya.
+  let gradientTo = accent, onGradient = "FFFFFF";
+  for (let step = 0; step <= 10; step++) {
+    gradientTo = mix(accent, primary, step / 10);
+    const ends = [primary, mix(primary, gradientTo, 0.5), gradientTo];
+    onGradient = legibleOn("FFFFFF", ends);
+    if (ends.every((end) => contrast(onGradient, end) >= MIN_CONTRAST)) break;
+  }
   return {
+    gradientTo, onGradient,
     primary, accent, bg, surface, text, muted,
     deep: mix(primary, "000000", 0.35), soft: mix(primary, bg, 0.55), pale: mix(primary, bg, 0.82),
     onPrimary: readableOn(primary, "FFFFFF"), onAccent: readableOn(accent, "151515"), onSurface: readableOn(surface, text),
@@ -455,7 +467,8 @@ const korporat: KitSpec = {
   },
   card(c, b) {
     const { t } = c;
-    c.shape("polygon", b.x, b.y, b.w, b.h, "FFFFFF", { points: S.roundRect(b.w, b.h, 0.28) });
+    // Kartu putih di latar yang juga terang diberi garis tepi agar tetap terlihat sebagai kartu.
+    c.shape("polygon", b.x, b.y, b.w, b.h, "FFFFFF", { points: S.roundRect(b.w, b.h, 0.28), ...(contrast("FFFFFF", t.bg) < 1.3 ? { lineColor: mix(t.text, "FFFFFF", 0.7), lineWidth: 1 } : {}) });
     // Lingkaran panah di sudut kanan bawah.
     const s = 0.62, x = b.x + b.w - s * 0.8, y = b.y + b.h - s * 0.8;
     c.shape("ellipse", x - 0.05, y - 0.05, s + 0.1, s + 0.1, t.bg);
@@ -568,9 +581,9 @@ const penelitian: KitSpec = {
     c.line(0, 0.62, W - (logo ? 4.0 : 3.0), 0, t.text, 1.2);
     if (logo) coverLogo(c, { x: W - 3.85, y: 0.24, w: 0.76, h: 0.76 });
     c.line(1.8, H - 0.62, W - 1.8, 0, t.text, 1.2);
-    c.shape("polygon", W - 2.9, 0.35, 3.2, 0.55, t.primary, { points: S.roundRect(3.2, 0.55, 0.27), gradient: { to: t.accent, angle: 0 } });
+    c.shape("polygon", W - 2.9, 0.35, 3.2, 0.55, t.primary, { points: S.roundRect(3.2, 0.55, 0.27), gradient: { to: t.gradientTo, angle: 0 } });
     if (c.design.institution) c.text(c.design.institution.toUpperCase(), { x: W - 2.6, y: 0.47, w: 2.4, h: 0.3 }, 11, { color: "FFFFFF", bold: true });
-    c.shape("polygon", -0.4, H - 0.82, 2.4, 0.42, t.primary, { points: S.roundRect(2.4, 0.42, 0.21), gradient: { to: t.accent, angle: 0 } });
+    c.shape("polygon", -0.4, H - 0.82, 2.4, 0.42, t.primary, { points: S.roundRect(2.4, 0.42, 0.21), gradient: { to: t.gradientTo, angle: 0 } });
     return { x: 0.9, y: 0.95, w: W - 1.8, h: H - 1.85 };
   },
   heading(c, a) {
@@ -580,15 +593,15 @@ const penelitian: KitSpec = {
   card(c, b, _i, kind = "label", labelH = 0) {
     const { t } = c;
     if (kind === "plain" || b.h < 1.6) {
-      c.shape("polygon", b.x, b.y, b.w, b.h, t.primary, { points: S.roundRect(b.w, b.h, Math.min(0.35, b.h / 2)), gradient: { to: t.accent, angle: 90 } });
-      return { inner: { x: b.x + 0.3, y: b.y + 0.2, w: b.w - 0.6, h: b.h - 0.35 }, label: "FFFFFF", text: "FFFFFF" };
+      c.shape("polygon", b.x, b.y, b.w, b.h, t.primary, { points: S.roundRect(b.w, b.h, Math.min(0.35, b.h / 2)), gradient: { to: t.gradientTo, angle: 90 } });
+      return { inner: { x: b.x + 0.3, y: b.y + 0.2, w: b.w - 0.6, h: b.h - 0.35 }, label: t.onGradient, text: t.onGradient };
     }
-    c.shape("polygon", b.x, b.y + 0.2, b.w, b.h - 0.2, t.primary, { points: S.roundRect(b.w, b.h - 0.2, 0.35), gradient: { to: t.accent, angle: 90 } });
+    c.shape("polygon", b.x, b.y + 0.2, b.w, b.h - 0.2, t.primary, { points: S.roundRect(b.w, b.h - 0.2, 0.35), gradient: { to: t.gradientTo, angle: 90 } });
     // Tab kapsul yang menumpang di tepi atas kartu; label poin ditulis di dalamnya.
     // Tinggi kapsul mengikuti jumlah baris label: baris kedua dulu jatuh di atas kartu dengan warna yang sama.
     const tab = Math.max(0.46, labelH + 0.16);
     c.shape("polygon", b.x + 0.2, b.y, b.w - 0.4, tab, "FFFFFF", { points: S.roundRect(b.w - 0.4, tab, 0.23), lineColor: t.primary, lineWidth: 1.5 });
-    return { inner: { x: b.x + 0.35, y: b.y + 0.08, w: b.w - 0.7, h: b.h - 0.3 }, label: t.primary, text: "FFFFFF", textTop: b.y + tab + 0.14 };
+    return { inner: { x: b.x + 0.35, y: b.y + 0.08, w: b.w - 0.7, h: b.h - 0.3 }, label: t.primary, text: t.onGradient, textTop: b.y + tab + 0.14 };
   },
   frame(_c, b) { return S.roundRect(b.w, b.h, 0.45); },
   cover(c, closing) {
@@ -600,7 +613,7 @@ const penelitian: KitSpec = {
     c.body(0, { x: 0.9, y: bottom, w: 9, h: 0.7 }, 18, { color: t.text, bold: true });
     const rows = info(c);
     if (rows.length) {
-      c.shape("polygon", 0.6, H - 1.55, 6.2, 0.62, t.primary, { points: S.roundRect(6.2, 0.62, 0.31), gradient: { to: t.accent, angle: 0 } });
+      c.shape("polygon", 0.6, H - 1.55, 6.2, 0.62, t.primary, { points: S.roundRect(6.2, 0.62, 0.31), gradient: { to: t.gradientTo, angle: 0 } });
       c.body(1, { x: 0.95, y: H - 1.43, w: 5.6, h: 0.38 }, 15, { color: "FFFFFF", bold: true });
       rows.slice(1).forEach((_, i) => c.body(i + 2, { x: 7.1, y: H - 1.5 + i * 0.32, w: 4.5, h: 0.32 }, 12, { color: t.text }));
     }
@@ -611,7 +624,7 @@ const penelitian: KitSpec = {
     c.title({ x: 0.9, y: 2.9, w: 8, h: 2 }, 54, { color: t.primary, upper: true });
     c.body(0, { x: 0.9, y: 4.95, w: 8, h: 1 }, 18, { color: t.text });
   },
-  marker(c, x, y) { c.shape("polygon", x, y + 0.04, 0.3, 0.22, c.t.primary, { points: S.roundRect(0.3, 0.22, 0.11), gradient: { to: c.t.accent, angle: 0 } }); },
+  marker(c, x, y) { c.shape("polygon", x, y + 0.04, 0.3, 0.22, c.t.primary, { points: S.roundRect(0.3, 0.22, 0.11), gradient: { to: c.t.gradientTo, angle: 0 } }); },
 };
 
 // --- 7. Geometris ---------------------------------------------------------------------
@@ -1028,6 +1041,7 @@ export function layoutKitSlide(slide: PresentationSlide, design: DeckDesign, ind
   // Penyesuaian manual pengguna (geser/ubah ukuran) untuk seluruh kelompok, lalu pemeriksaan teks terlalu kecil.
   for (const element of c.els) if (element.type === "text" && !element.editKey && design.institution && element.text.toUpperCase() === noDash(design.institution).toUpperCase()) element.reserved = true;
   applyAdjustments(c.els, { ...slide, layout }, (element) => c.sizes.get(element) ?? element.fontSize);
+  ensureLegible(c.els, t.bg);
   for (const element of c.els) {
     if (element.type === "text" && element.editKey && element.fontSize < 14 && (c.sizes.get(element) ?? 0) >= 18 && !issues.some((issue) => issue.code === "small-text")) {
       issues.push({ slideId: slide.id, code: "small-text", severity: "warning", message: "Teks diperkecil agar muat. Ringkas isi atau perbesar kotaknya agar nyaman dibaca." });

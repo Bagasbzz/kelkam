@@ -2,6 +2,7 @@ import { EDIT_TARGETS, inspectSlide, slideAdjustmentSchema, THEMES, type ArtDire
 import { PALETTES } from "./presets";
 import { FONT_METRIC_RANGES, FONT_METRICS } from "./font-metrics";
 import { imageHref } from "./assets";
+import { ensureLegible } from "./legibility";
 import { elementMotion, WORD_FADE_MS, WORD_GAP_MS, type MotionPlan } from "./motion";
 
 export const SLIDE_WIDTH = 13.333;
@@ -437,6 +438,7 @@ export function layoutSlide(input: PresentationSlide, theme: PresentationTheme, 
   text(`${String(index + 1).padStart(2, "0")} / ${String(total).padStart(2, "0")}`, 11.25, 7.02, 1.35, 0.25, 10, { color: palette.muted, align: "right" });
   // Tiny user boxes may require sub-9pt text; retain all words and flag QA.
   applyAdjustments(elements, slide, (element) => textSizes.get(element) ?? element.fontSize);
+  ensureLegible(elements, palette.background);
   for (const element of elements) {
     if (element.type === "text" && element.fontSize < 16 && textSizes.get(element)! >= 18 && !issues.some((issue) => issue.code === "small-text")) {
       issues.push({ slideId: slide.id, code: "small-text", severity: "warning", message: "Teks diperkecil untuk menjaga batas slide. Ringkas isi atau perbesar elemen agar nyaman dibaca saat presentasi." });
