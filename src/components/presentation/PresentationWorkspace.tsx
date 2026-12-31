@@ -7,6 +7,7 @@ import { describeRunStatus, fetchActiveRun, followRun, isRunLive, type AgentEven
 import { getErrorMessage } from "@/lib/errors";
 import { deckSchema, DESIGN_LAYOUT_IDS, LAYOUT_IDS, slideAnimation, type AnimationPreset, type PresentationDeck, type PresentationSlide } from "@/lib/presentation/model";
 import { renderSlideSvg } from "@/lib/presentation/layout";
+import { SHOWS_ART, withoutArt } from "@/lib/presentation/image-layout";
 import { sceneFor } from "@/lib/presentation/design";
 import { imageHref } from "@/lib/presentation/assets";
 import { documentFigures, figureDisplayCaption, figureSlideTitle, type DocumentFigure } from "@/lib/presentation/document-figures";
@@ -33,13 +34,18 @@ interface Project {
 const LAYOUT_LABELS: Record<PresentationSlide["layout"], string> = {
   title: "Pembuka", split: "Sorotan", cards: "Kartu gagasan", timeline: "Alur", statement: "Pesan besar",
   cover: "Sampul", section: "Pembatas bagian", agenda: "Agenda", bullets: "Poin", photo: "Foto besar", quote: "Kutipan",
-  stats: "Angka penting", process: "Tahapan", compare: "Perbandingan", figure: "Gambar atau diagram", closing: "Penutup",
+  stats: "Angka penting", process: "Tahapan", compare: "Perbandingan", figure: "Gambar atau diagram", portrait: "Gambar potret", wide: "Gambar lebar", closing: "Penutup",
 };
+/** Gambar dihapus: bingkainya ikut hilang. Komposisi diganti: posisi manual dari komposisi lama tidak dipakai. */
+function mergeSlide(item: PresentationSlide, patch: Partial<PresentationSlide>): PresentationSlide {
+  if ("art" in patch && !patch.art && item.art) return withoutArt({ ...item, ...patch, art: item.art });
+  const next = { ...item, ...patch };
+  if (patch.layout && patch.layout !== item.layout && !patch.adjustments) delete next.adjustments;
+  return next;
+}
 /** Komposisi template baru (kit); layout lama dipetakan ke padanannya saat ditampilkan. */
 const KIT_LAYOUTS = [...DESIGN_LAYOUT_IDS.slice(0, 4), "cards", ...DESIGN_LAYOUT_IDS.slice(4)] as const;
 const LEGACY_TO_KIT: Partial<Record<PresentationSlide["layout"], PresentationSlide["layout"]>> = { title: "cover", split: "bullets", timeline: "process", statement: "quote" };
-/** Komposisi yang menampilkan gambar slide di depan isi. */
-const SHOWS_ART = new Set<PresentationSlide["layout"]>(["figure", "photo", "bullets", "split"]);
 
 async function api<T>(url: string, body?: unknown, method = "POST", signal?: AbortSignal): Promise<T> {
   const response = await authenticatedFetch(url, {
@@ -164,7 +170,7 @@ function DeckEditor({ initial, onClose }: { initial: Project; onClose: () => voi
   function editSlide(patch: Partial<PresentationSlide>) {
     if (disabled) return;
     const id = slide.id;
-    setDeck((current) => ({ ...current, slides: current.slides.map((item) => item.id === id ? { ...item, ...patch } : item) }));
+    setDeck((current) => ({ ...current, slides: current.slides.map((item) => item.id === id ? mergeSlide(item, patch) : item) }));
   }
   async function follow(first: () => Promise<Response>, knownId = "") {
     if (busyRef.current) return;

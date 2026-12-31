@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import * as imageLayout from "../src/lib/presentation/image-layout.ts";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
@@ -125,6 +126,7 @@ async function loadComponent(file: string, react: unknown, overrides: Props = {}
     "react/jsx-runtime": realJsx ? jsxRuntime : { jsx, jsxs: jsx, Fragment: "fragment" },
     "lucide-react": icons,
     "@/lib/presentation/layout": layout,
+    "@/lib/presentation/image-layout": imageLayout,
     "@/lib/presentation/motion": motion,
     "@/lib/presentation/model": model,
     "@/lib/presentation/presets": presets,

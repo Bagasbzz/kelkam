@@ -4,7 +4,7 @@ import { FONT_PAIR_IDS, type PresentationFont } from "./fonts";
 export const THEME_IDS = ["playful", "editorial", "product"] as const;
 export const LAYOUT_IDS = ["title", "split", "cards", "timeline", "statement"] as const;
 /** Compositions of the designed renderer (decks with `design`). Legacy decks map them back to LAYOUT_IDS. */
-export const DESIGN_LAYOUT_IDS = ["cover", "section", "agenda", "bullets", "photo", "quote", "stats", "process", "compare", "figure", "closing"] as const;
+export const DESIGN_LAYOUT_IDS = ["cover", "section", "agenda", "bullets", "photo", "quote", "stats", "process", "compare", "figure", "portrait", "wide", "closing"] as const;
 export const ALL_LAYOUT_IDS = [...LAYOUT_IDS, ...DESIGN_LAYOUT_IDS] as const;
 /** Decorative "chrome" families that frame every slide of a designed deck. */
 export const FRAME_STYLES = ["diagonal", "blob", "wave", "geometric", "grid", "halftone", "minimal", "gradient"] as const;
@@ -76,6 +76,8 @@ export const slideVisualSchema = z.object({
 export const slideArtSchema = z.object({
   fileId: text(100).min(1).refine((value) => !/[:/\\?#]/u.test(value) && value !== "." && value !== "..", "Gunakan ID file, bukan URL atau path."),
   role: z.enum(["hero", "background", "cutout"]), alt: text(300),
+  /** Lebar / tinggi gambar asli, diisi server; menentukan komposisi dan ukuran bingkai. */
+  ratio: z.number().finite().min(0.05).max(20).optional(),
 }).strict();
 
 export const slideAdjustmentSchema = z.object({

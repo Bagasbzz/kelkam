@@ -177,6 +177,9 @@ const LAYOUT_GUIDE = [
   'process: 3-5 tahap "Tahap: isi"',
   'compare: 2 atau 4 kotak "Sisi: isi" untuk perbandingan',
   'figure: satu gambar/diagram dari laporan atau bahan (art wajib, role cutout), body[0] keterangan "Gambar x.y ...", body[1..2] penjelasan singkat di samping gambar; tanpa body[1..2] gambar memakai lebar penuh (cocok untuk diagram besar)',
+  'portrait: gambar tinggi (potret, mis. tangkapan layar ponsel) di satu sisi, judul dan 1-4 kartu "Label: isi" di sisi lain',
+  "wide: gambar lebar (lanskap) selebar mungkin, body[0] boleh keterangan \"Gambar x.y ...\", lalu maksimal 2 kalimat singkat",
+  "Untuk slide bergambar cukup pilih komposisinya; server menyesuaikan portrait/wide/figure dari ukuran gambar asli. Jangan mengirim adjustments atau koordinat",
   "quote: kutipan atau pesan kunci di judul, body[0] sumbernya",
   "closing: penutup atau terima kasih",
 ].join("\n- ");

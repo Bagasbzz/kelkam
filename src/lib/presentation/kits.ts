@@ -11,8 +11,9 @@
 import { contrast, luminance, mix, readableOn } from "./color";
 import { noDash, splitLabel } from "./content";
 import { builtinFileId, type BuiltinAsset } from "./assets";
-import { fitText, SLIDE_HEIGHT as H, SLIDE_WIDTH as W, textWidth, type Bounds, type BuildTag, type ShapeElement, type SlideElement, type SlideScene, type TextElement } from "./layout";
+import { applyAdjustments, fitText, SLIDE_HEIGHT as H, SLIDE_WIDTH as W, textWidth, type Bounds, type BuildTag, type ShapeElement, type SlideElement, type SlideScene, type TextElement } from "./layout";
 import { FONT_PAIRS, inspectSlide, type DeckDesign, type KitId, type PresentationFont, type PresentationSlide, type SlideEditTarget } from "./model";
+import { captionAndPoints } from "./image-layout";
 import * as S from "./kit-shapes";
 
 type Align = TextElement["align"];
@@ -150,6 +151,12 @@ export class KitCtx {
 
   /** Foto slide dalam bingkai; tanpa gambar: bidang tekstur cat air lembut, bukan ikon kosong. */
   photo(b: Bounds, frame: S.Pts | "ellipse", options: { rim?: string; rimWidth?: number; editable?: boolean } = {}) {
+    const start = this.els.length;
+    this.drawPhoto(b, frame, options);
+    // Tepi, bingkai, dan gambar selalu berpindah bersama.
+    if (this.art) for (const element of this.els.slice(start)) if (!element.editKey) element.group = "art";
+  }
+  private drawPhoto(b: Bounds, frame: S.Pts | "ellipse", options: { rim?: string; rimWidth?: number; editable?: boolean }) {
     const art = this.art;
     if (options.rim) {
       const pad = options.rimWidth ?? 0.1;
@@ -242,7 +249,7 @@ const denim: KitSpec = {
   heading(c, a) {
     const { t } = c;
     // Judul putih bergaris tepi di atas label bertepi perangko bertekstur denim.
-    const title = c.title({ x: a.x + 0.3, y: a.y + 0.18, w: Math.min(a.w * 0.7, 8.4), h: 1.3 }, 34, { color: "FFFFFF", outline: { color: t.deep, width: 1.25 }, upper: true });
+    const title = c.title({ x: a.x + 0.3, y: a.y + 0.18, w: Math.min(Math.max(a.w * 0.7, Math.min(a.w - 0.6, 6)), 8.4), h: 1.3 }, 34, { color: "FFFFFF", outline: { color: t.deep, width: 1.25 }, upper: true });
     if (!title) return a.y + 0.8;
     const w = c.measured(title) + 0.7, h = c.linesHeight(title) + 0.42;
     c.texture("denim", { x: title.x - 0.35, y: title.y - 0.2, w, h }, { dark: mix(t.primary, "000000", 0.4), light: mix(t.primary, "FFFFFF", 0.35) }, { mask: S.stampRect(w, h, 0.12) });
@@ -293,7 +300,7 @@ const kliping: KitSpec = {
     const sp = (x: number, y: number, s: number) => c.poly(x, y, s, s, "FFFFFF", S.sparkle(), { opacity: 0.95 });
     sp(c.flip ? W - 2.2 : 1.4, 1.0, 0.5); sp(c.flip ? 1.2 : W - 1.9, H - 1.7, 0.42);
     if (role !== "content") sp(W / 2 + 3.2, 1.3, 0.32);
-    if (role !== "content" || c.index % 3 === 0) {
+    if (role !== "content" || (c.index % 3 === 0 && c.slide.layout !== "portrait")) {
       const bx = c.flip ? W - 2.1 : 0.4, by = c.flip ? H - 1.9 : 0.2;
       c.poly(bx, by, 1.5, 1.4, mix(t.primary, "FFFFFF", 0.25), S.butterfly(), { lineColor: t.deep, lineWidth: 1 });
     }
@@ -438,7 +445,7 @@ const korporat: KitSpec = {
     return { x: 0.85, y: 0.6, w: W - 1.7, h: H - 1.2 };
   },
   heading(c, a) {
-    const title = c.title({ x: a.x, y: a.y, w: a.w * 0.62, h: 1.6 }, 40, { color: c.t.text, accent: c.t.accentText, upper: true });
+    const title = c.title({ x: a.x, y: a.y, w: Math.max(a.w * 0.62, Math.min(a.w, 6.4)), h: 1.6 }, 40, { color: c.t.text, accent: c.t.accentText, upper: true });
     return title ? title.y + c.linesHeight(title) + 0.3 : a.y + 1.2;
   },
   card(c, b) {
@@ -562,7 +569,7 @@ const penelitian: KitSpec = {
     return { x: 0.9, y: 0.95, w: W - 1.8, h: H - 1.85 };
   },
   heading(c, a) {
-    const title = c.title({ x: a.x, y: a.y, w: a.w * 0.6, h: 1.6 }, 40, { color: c.t.primary, upper: true });
+    const title = c.title({ x: a.x, y: a.y, w: Math.max(a.w * 0.6, Math.min(a.w, 6.4)), h: 1.6 }, 40, { color: c.t.primary, upper: true });
     return title ? title.y + c.linesHeight(title) + 0.3 : a.y + 1.2;
   },
   card(c, b, _i, kind = "label") {
@@ -616,7 +623,7 @@ const geometris: KitSpec = {
     sq(f ? W - 2.4 : -2.4, H - 2.0, big ? 4.2 : 3.3, steel, true);
     if (big) { sq(-2.5, -2.4, 4.0, steel); sq(W - 2.0, H - 2.4, 3.8, t.primary, true); }
     c.shape("ellipse", f ? W - 1.6 : -0.9, f ? 4.6 : 3.4, 2.0, 2.0, BEIGE);
-    const dots = (x: number, y: number) => { for (let i = 0; i < 5; i++) for (let j = 0; j < 4; j++) c.shape("ellipse", x + i * 0.17, y + j * 0.17, 0.06, 0.06, t.accent); };
+    const dots = (x: number, y: number) => { if (c.slide.layout !== "portrait") for (let i = 0; i < 5; i++) for (let j = 0; j < 4; j++) c.shape("ellipse", x + i * 0.17, y + j * 0.17, 0.06, 0.06, t.accent); };
     dots(f ? W - 1.9 : 1.0, f ? H - 1.1 : 0.45);
     // Chevron ">>>" kecil.
     for (let i = 0; i < 3; i++) c.stroke((f ? 0.8 : W - 2.2) + i * 0.24, f ? 0.6 : H - 0.95, 0.18, 0.32, t.accent, [[0, 0], [1, 0.5], [0, 1]], 2.2);
@@ -624,10 +631,12 @@ const geometris: KitSpec = {
   },
   heading(c, a) {
     const { t } = c;
-    const title = c.title({ x: 2.6, y: a.y, w: W - 5.2, h: 1.2 }, 40, { color: t.primary, align: "center" });
+    // Area penuh: tepat di tengah slide. Kolom di samping gambar: di tengah kolomnya.
+    const narrow = a.w < 9, mid = narrow ? a.x + a.w / 2 : W / 2, tw = narrow ? a.w : W - 5.2;
+    const title = c.title({ x: mid - tw / 2, y: a.y, w: tw, h: 1.2 }, 40, { color: t.primary, align: "center" });
     const y = title ? title.y + c.linesHeight(title) + 0.2 : a.y + 1;
-    c.line(W / 2 - 2.3, y + 0.08, 1.7, 0, t.primary, 1.5); c.line(W / 2 + 0.6, y + 0.08, 1.7, 0, t.primary, 1.5);
-    for (let i = 0; i < 3; i++) c.shape("ellipse", W / 2 - 0.36 + i * 0.26, y - 0.03, 0.2, 0.2, mix(t.primary, t.bg, 0.4));
+    c.line(mid - 2.3, y + 0.08, 1.7, 0, t.primary, 1.5); c.line(mid + 0.6, y + 0.08, 1.7, 0, t.primary, 1.5);
+    for (let i = 0; i < 3; i++) c.shape("ellipse", mid - 0.36 + i * 0.26, y - 0.03, 0.2, 0.2, mix(t.primary, t.bg, 0.4));
     return y + 0.4;
   },
   card(c, b, i, kind = "label") {
@@ -762,6 +771,39 @@ function cardRow(c: KitCtx, kit: KitSpec, items: number[], area: Bounds, top: nu
   const y = top + Math.max(0, (room - h) * 0.35);
   items.forEach((i, k) => c.tag(bodyTag(i), () => cardLabelText(c, kit, { x: area.x + k * (w + gap), y, w, h }, i, sizes, options.align, options.kind)));
   return y + h;
+}
+
+/** Gambar utuh di atas alas putih; ukuran alas mengikuti rasio gambar sehingga tidak ada ruang kosong. */
+function framedArt(c: KitCtx, b: Bounds) {
+  const inner = { x: b.x + 0.12, y: b.y + 0.12, w: b.w - 0.24, h: b.h - 0.24 };
+  c.tag("art", () => {
+    c.shape("polygon", b.x, b.y, b.w, b.h, "FFFFFF", { points: S.roundRect(b.w, b.h, 0.14), lineColor: mix(c.t.text, "FFFFFF", 0.75), lineWidth: 0.75 });
+    if (c.art) c.els.push({ type: "image", ...c.art, editKey: "art", ...inner, crop: "contain" });
+    else c.text("Gambar akan tampil di sini.", { x: inner.x, y: inner.y + inner.h / 2 - 0.2, w: inner.w, h: 0.4 }, 14, { color: "6B6B6B", align: "center" });
+  });
+}
+
+/** Kartu bersusun ke bawah di kolom; bila ruang per kartu terlalu sempit, poin ditulis tanpa kartu. */
+function cardStack(c: KitCtx, kit: KitSpec, items: number[], area: Bounds, top: number) {
+  if (!items.length) return;
+  const gap = 0.18, room = area.y + area.h - top;
+  const each = (room - gap * (items.length - 1)) / items.length;
+  // Ruang tepi kartu berbeda tiap template: diukur dari kartu percobaan yang tidak ikut digambar.
+  const drawn = c.els.length;
+  const { inner } = kit.card(c, { x: 0, y: 0, w: area.w, h: 3 }, 0, "plain");
+  c.els.length = drawn;
+  const fit = [{ label: 18, text: 16 }, { label: 17, text: 15 }, { label: 16, text: 14 }]
+    .map((sizes) => ({ sizes, need: Math.max(...items.map((i) => contentHeight(c, i, inner.w, sizes))) * 1.17 + 3 - inner.h + 0.06 })).find((option) => option.need <= each);
+  if (fit) {
+    const { sizes, need } = fit;
+    items.forEach((i, k) => c.tag(bodyTag(i), () => cardLabelText(c, kit, { x: area.x, y: top + k * (need + gap), w: area.w, h: need }, i, sizes, "left", "plain")));
+    return;
+  }
+  const step = room / items.length;
+  items.forEach((i, k) => c.tag(bodyTag(i), () => {
+    kit.marker(c, area.x, top + k * step + 0.04, i);
+    c.body(i, { x: area.x + 0.5, y: top + k * step, w: area.w - 0.5, h: step - 0.08 }, 17, { color: c.t.text });
+  }));
 }
 
 export function layoutKitSlide(slide: PresentationSlide, design: DeckDesign, index = 0, total = 1, deckTitle = ""): SlideScene {
@@ -906,20 +948,50 @@ export function layoutKitSlide(slide: PresentationSlide, design: DeckDesign, ind
       slide.body.slice(1).forEach((_, i) => c.tag(bodyTag(i + 1), () => cardLabelText(c, kit, { x: area.x + area.w * 0.68, y: top + i * 1.75, w: area.w * 0.32, h: 1.55 }, i + 1, { label: 17, text: 15 })));
       break;
     }
+    case "portrait": {
+      // Gambar tinggi di satu sisi setinggi area isi; judul dan kartu di sisi lain.
+      const { caption, points } = captionAndPoints(slide);
+      const ratio = slide.art?.ratio ?? 0.7;
+      const capH = caption >= 0 ? 0.5 : 0;
+      const maxW = area.w * 0.42, maxH = area.h - capH;
+      const w = Math.min(maxW, (maxH - 0.24) * ratio + 0.24), h = Math.min(maxH, (w - 0.24) / ratio + 0.24);
+      const left = c.flip;
+      const box = { x: left ? area.x : area.x + area.w - w, y: area.y + (maxH - h) / 2, w, h };
+      const column = { x: left ? area.x + w + 0.45 : area.x, y: area.y, w: area.w - w - 0.45, h: area.h };
+      const top = c.tag("title", () => kit.heading(c, column, "left"));
+      framedArt(c, box);
+      if (caption >= 0) c.body(caption, { x: box.x, y: box.y + box.h + 0.06, w: box.w, h: capH - 0.08 }, 12, { color: t.muted, align: "center" });
+      cardStack(c, kit, points, column, top);
+      break;
+    }
+    case "wide": {
+      // Gambar selebar mungkin; teks singkat dalam satu baris di bawahnya.
+      const top = heading();
+      const { caption, points } = captionAndPoints(slide);
+      const ratio = slide.art?.ratio ?? 1.9;
+      const capH = caption >= 0 ? 0.38 : 0;
+      const gap = 0.4, colW = (area.w - gap * (points.length - 1)) / Math.max(points.length, 1);
+      const lines = Math.max(0, ...points.map((i) => fitText(slide.body[i], { x: 0, y: 0, w: colW, h: 50 }, 16, t.body, 1.25).lines.length));
+      const textH = points.length ? Math.min(1.3, lines * 16 / 72 * 1.25 + 0.15) : 0;
+      const maxH = area.y + area.h - top - capH - textH;
+      const w = Math.min(area.w, (maxH - 0.24) * ratio + 0.24), h = Math.min(maxH, (w - 0.24) / ratio + 0.24);
+      const box = { x: area.x + (area.w - w) / 2, y: top + (maxH - h) / 2, w, h };
+      framedArt(c, box);
+      let y = box.y + box.h + 0.06;
+      if (caption >= 0) { c.body(caption, { x: area.x, y, w: area.w, h: capH - 0.06 }, 12, { color: t.muted, align: "center" }); y += capH; }
+      points.forEach((i, k) => c.tag(bodyTag(i), () => c.body(i, { x: area.x + k * (colW + gap), y, w: colW, h: textH }, 16, { color: t.text, align: "center" })));
+      break;
+    }
     default: {
       const top = heading();
       slide.body.forEach((_, i) => c.body(i, { x: area.x, y: top + i * 0.9, w: area.w, h: 0.8 }, 18, { color: t.text }));
     }
   }
 
-  // Penyesuaian manual pengguna (geser/ubah ukuran) dan pemeriksaan teks terlalu kecil.
+  // Penyesuaian manual pengguna (geser/ubah ukuran) untuk seluruh kelompok, lalu pemeriksaan teks terlalu kecil.
+  for (const element of c.els) if (element.type === "text" && !element.editKey && design.institution && element.text.toUpperCase() === noDash(design.institution).toUpperCase()) element.reserved = true;
+  applyAdjustments(c.els, { ...slide, layout }, (element) => c.sizes.get(element) ?? element.fontSize);
   for (const element of c.els) {
-    const adjustment = element.editKey && slide.adjustments?.find((item) => item.target === element.editKey);
-    if (adjustment) {
-      const { x, y, w, h } = adjustment;
-      Object.assign(element, { x, y, w, h });
-      if (element.type === "text") Object.assign(element, fitText(element.text, element, c.sizes.get(element) ?? element.fontSize, element.fontFace, element.lineHeight, 0.5, element.bold, element.spacing ?? 0));
-    }
     if (element.type === "text" && element.editKey && element.fontSize < 14 && (c.sizes.get(element) ?? 0) >= 18 && !issues.some((issue) => issue.code === "small-text")) {
       issues.push({ slideId: slide.id, code: "small-text", severity: "warning", message: "Teks diperkecil agar muat. Ringkas isi atau perbesar kotaknya agar nyaman dibaca." });
     }

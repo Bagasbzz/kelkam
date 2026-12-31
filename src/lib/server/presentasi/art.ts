@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db/prisma";
 import { assertAiConfigured } from "@/lib/ai/client";
 import { UNTRUSTED_DATA_NOTICE, wrapUntrusted } from "@/lib/ai/guard";
 import type { PresentationDeck, PresentationSlide } from "@/lib/presentation/model";
+import { layoutForArt, withoutArt } from "@/lib/presentation/image-layout";
 import { readUpload } from "@/lib/storage/upload";
 import { inspectImage, toPng } from "@/lib/server/image-convert";
 import { listImageJobs, startImageJob } from "@/lib/server/image-jobs";
@@ -20,8 +21,6 @@ export const artJobSchema = z.object({
 /** Approves one image the AI suggested in its plan; prompt and role come from the stored plan, not the client. */
 export const planArtSchema = z.object({ baseRevision: revisionSchema, planImage: z.number().int().min(0).max(7) }).strict();
 
-/** Komposisi yang bertumpu pada gambar. */
-const IMAGE_LAYOUTS = new Set<PresentationSlide["layout"]>(["figure", "photo"]);
 
 type ArtDatabase = Pick<Prisma.TransactionClient, "fileUpload" | "imageJob">;
 // The deck logo is an image like slide art: same ownership, type, size and provenance checks.
@@ -48,16 +47,6 @@ export async function validatePresentationArt(ownerId: string, projectId: string
 }
 
 export interface ReleasedArt { slide: number; title: string; reason: string }
-
-/** Slide tanpa gambar memakai komposisi teks agar tidak ada ruang gambar yang kosong. */
-function withoutArt(slide: PresentationSlide): PresentationSlide {
-  const { art: _art, ...rest } = slide;
-  void _art;
-  const layout = IMAGE_LAYOUTS.has(slide.layout) ? (slide.body.length ? "bullets" : "quote") : slide.layout;
-  const adjustments = layout === slide.layout ? rest.adjustments?.filter((item) => item.target !== "art") : undefined;
-  delete rest.adjustments;
-  return { ...rest, layout, ...(adjustments?.length ? { adjustments } : {}) };
-}
 
 /**
  * Hasil AI dengan id gambar yang salah tidak menggagalkan seluruh deck: gambar yang tidak ada, bukan milik pengguna,
@@ -93,6 +82,30 @@ export async function releaseInvalidArt(ownerId: string, projectId: string, deck
     slides.push(reason ? withoutArt(slide) : slide);
   }
   return { slides, design, released };
+}
+
+/**
+ * Lengkapi rasio gambar dan pilih komposisi yang cocok (potret, lebar, atau biasa) untuk slide buatan AI.
+ * Slide terkunci dan slide yang gambar serta komposisinya tidak berubah dibiarkan seperti pilihan pengguna.
+ */
+export async function fitArtLayouts(ownerId: string, slides: readonly PresentationSlide[], existing: PresentationDeck): Promise<PresentationSlide[]> {
+  const ratios = new Map<string, number | undefined>();
+  const out: PresentationSlide[] = [];
+  for (const slide of slides) {
+    const before = existing.slides.find((item) => item.id === slide.id);
+    if (!slide.art || slide.locked || (before?.art?.fileId === slide.art.fileId && before.layout === slide.layout)) { out.push(slide); continue; }
+    const id = slide.art.fileId;
+    if (!ratios.has(id)) {
+      const size = await readUpload(id, ownerId).then((bytes) => bytes ? inspectImage(bytes) : null).catch(() => null);
+      ratios.set(id, size?.width && size.height ? Math.min(20, Math.max(0.05, Math.round(size.width / size.height * 1000) / 1000)) : undefined);
+    }
+    const ratio = ratios.get(id);
+    const { ratio: _given, ...art } = slide.art;
+    void _given;
+    const next: PresentationSlide = { ...slide, art: { ...art, ...(ratio ? { ratio } : {}) } };
+    out.push({ ...next, layout: layoutForArt(next) });
+  }
+  return out;
 }
 
 export const releasedArtNote = (released: readonly ReleasedArt[]) => released.map((item) => `slide ${item.slide} "${item.title}" (${item.reason})`).join("; ");

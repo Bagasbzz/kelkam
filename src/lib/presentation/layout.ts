@@ -10,7 +10,13 @@ export const SLIDE_HEIGHT = 7.5;
 export interface Bounds { x: number; y: number; w: number; h: number }
 /** Kelompok animasi masuk (Fase 2). Lihat motion.ts. */
 export type BuildTag = "title" | "art" | "deco" | "body-0" | "body-1" | "body-2" | "body-3";
-interface EditableElement { readonly editKey?: SlideEditTarget; build?: BuildTag }
+interface EditableElement {
+  readonly editKey?: SlideEditTarget; build?: BuildTag;
+  /** Objek pemilik elemen ini: kartu, judul kartu, isi, bingkai, dan gambar bergerak sebagai satu kelompok. */
+  group?: SlideEditTarget;
+  /** Label kampus: tidak boleh tertutup judul. */
+  reserved?: boolean;
+}
 export interface TextElement extends Bounds, EditableElement {
   type: "text"; text: string; lines: string[]; fontFace: PresentationFont; fontSize: number;
   color: string; bold: boolean; align: "left" | "center" | "right"; lineHeight: number;
@@ -65,6 +71,98 @@ export function adjustSlideElement(slide: PresentationSlide, target: SlideEditTa
   const adjustment = slideAdjustmentSchema.parse({ target, ...constrainBounds(bounds) });
   // Draft text may be temporarily blank while editing; validate the full deck on save.
   return { ...slide, adjustments: [...(slide.adjustments ?? []).filter((item) => item.target !== target), adjustment] };
+}
+
+const union = (items: readonly Bounds[]): Bounds => {
+  const x = Math.min(...items.map((item) => item.x)), y = Math.min(...items.map((item) => item.y));
+  return { x, y, w: Math.max(...items.map((item) => item.x + item.w)) - x, h: Math.max(...items.map((item) => item.y + item.h)) - y };
+};
+const inside = (outer: Bounds, inner: Bounds, tolerance = 0.05) => inner.x >= outer.x - tolerance && inner.y >= outer.y - tolerance && inner.x + inner.w <= outer.x + outer.w + tolerance && inner.y + inner.h <= outer.y + outer.h + tolerance;
+const overlaps = (a: Bounds, b: Bounds) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+/** Tandai elemen yang menyatu dengan tiap objek yang bisa diedit. */
+export function assignGroups(elements: readonly SlideElement[]): void {
+  const editable = elements.filter((element) => element.editKey);
+  for (const element of editable) {
+    const key = element.editKey!;
+    let found = false;
+    for (const other of elements) {
+      if (other.editKey || other.reserved) continue;
+      if (!other.group && other.build === key) other.group = key;
+      if (other.group === key) found = true;
+    }
+    if (found || key === "title" || key === "eyebrow") continue;
+    // Renderer lama tidak menandai elemen: kartu/bingkai dikenali dari bentuk terkecil yang memuat objek ini saja.
+    const limit = key === "art" ? Math.max(element.w * element.h * 1.7, 1) : SLIDE_WIDTH * SLIDE_HEIGHT * 0.4;
+    const card = elements.filter((other): other is ShapeElement => other.type === "shape" && !other.editKey && !other.group && other.w * other.h <= limit && inside(other, element)
+      && !editable.some((item) => item !== element && inside(other, item))).sort((a, b) => a.w * a.h - b.w * b.h)[0];
+    if (!card) continue;
+    for (const other of elements) {
+      const shadow = other.type === "shape" && Math.abs(other.w - card.w) < 0.3 && Math.abs(other.h - card.h) < 0.3 && Math.abs(other.x - card.x) < 0.3 && Math.abs(other.y - card.y) < 0.3;
+      if (!other.editKey && !other.group && !other.reserved && (other === card || shadow || inside(card, other))) other.group = key;
+    }
+  }
+}
+
+/** Batas seluruh kelompok sebuah objek (yang terlihat dan digeser pengguna di kanvas). */
+export function groupBounds(elements: readonly SlideElement[], target: SlideEditTarget): Bounds | null {
+  const members = elements.filter((element) => element.editKey === target || element.group === target);
+  return members.length ? union(members) : null;
+}
+
+/** Batas objek utama bila seluruh kelompoknya berpindah dari `from` ke `to`. */
+export function boundsInGroup(element: Bounds, from: Bounds, to: Bounds): Bounds {
+  const sx = to.w / (from.w || 1), sy = to.h / (from.h || 1);
+  return { x: to.x + (element.x - from.x) * sx, y: to.y + (element.y - from.y) * sy, w: element.w * sx, h: element.h * sy };
+}
+
+/**
+ * Terapkan geser/ubah ukuran pengguna pada seluruh kelompok, bukan hanya teksnya. Kelompok tidak boleh keluar
+ * dari slide, dan judul tidak boleh menutupi label kampus.
+ */
+export function applyAdjustments(elements: readonly SlideElement[], slide: Pick<PresentationSlide, "adjustments" | "layout">, sizeOf: (element: TextElement) => number): void {
+  assignGroups(elements);
+  const adjustments = slide.adjustments ?? [];
+  for (const adjustment of adjustments) {
+    const main = elements.find((element) => element.editKey === adjustment.target);
+    if (!main) continue;
+    const members = elements.filter((element) => element === main || element.group === adjustment.target);
+    // Keterangan gambar ikut gambarnya, kecuali pengguna sudah mengatur keterangan itu sendiri.
+    const caption = adjustment.target === "art" && (slide.layout === "figure" || slide.layout === "portrait" || slide.layout === "wide") && !adjustments.some((item) => item.target === "body-0")
+      ? elements.find((element) => element.editKey === "body-0" && element.type === "text" && element.build !== "body-0") : undefined;
+    const from = { x: main.x, y: main.y, w: main.w, h: main.h };
+    const before = union(members);
+    const { x, y, w, h } = adjustment;
+    const to = { x, y, w, h };
+    const resized = Math.abs(w - from.w) > 0.001 || Math.abs(h - from.h) > 0.001;
+    const place = (element: SlideElement) => {
+      const next = element === main ? to : boundsInGroup(element, from, to);
+      if (element.type === "text" && element !== main && resized) {
+        // Judul kartu dan nomor mengecil bersama kartunya, tidak pernah membesar melewati ukuran asal.
+        const lines = element.lines.length * element.fontSize / 72 * element.lineHeight * fontLeading(element.fontFace) + 0.05;
+        const fitted = fitText(element.text, { ...next, h: Math.min(next.h, lines * Math.min(1, next.h / element.h)) }, element.fontSize, element.fontFace, element.lineHeight, 0.5, element.bold, element.spacing ?? 0);
+        Object.assign(element, next, fitted);
+      } else Object.assign(element, next);
+      if (element.type === "text" && element === main) Object.assign(element, fitText(element.text, element, sizeOf(element), element.fontFace, element.lineHeight, 0.5, element.bold, element.spacing ?? 0));
+    };
+    members.forEach(place);
+    if (caption) {
+      const next = boundsInGroup(caption, from, to);
+      Object.assign(caption, { ...next, y: to.y + to.h + (caption.y - from.y - from.h), h: caption.h });
+      if (resized && caption.type === "text") Object.assign(caption, fitText(caption.text, caption, sizeOf(caption), caption.fontFace, caption.lineHeight, 0.5, caption.bold, caption.spacing ?? 0));
+    }
+    const all = caption ? [...members, caption] : members;
+    const shift = (dx: number, dy: number) => { if (dx || dy) for (const element of all) { element.x += dx; element.y += dy; } };
+    const slideBox = { x: 0, y: 0, w: SLIDE_WIDTH, h: SLIDE_HEIGHT };
+    if (inside(slideBox, before, 0)) {
+      const after = union(all);
+      if (after.w <= SLIDE_WIDTH && after.h <= SLIDE_HEIGHT) shift(Math.max(0, -after.x) - Math.max(0, after.x + after.w - SLIDE_WIDTH), Math.max(0, -after.y) - Math.max(0, after.y + after.h - SLIDE_HEIGHT));
+    }
+    if (adjustment.target === "title") {
+      const label = elements.find((element) => element.reserved && overlaps(union(members), element));
+      if (label) shift(0, Math.min(label.y + label.h + 0.1 - union(members).y, SLIDE_HEIGHT - union(members).y - union(members).h));
+    }
+  }
 }
 
 const FONT_WIDTH: Partial<Record<PresentationFont, number>> = { "Arial Black": 1.13, Impact: 0.91, Georgia: 1.04, "Century Gothic": 1.1, "Trebuchet MS": 1.02, Tahoma: 0.99 };
@@ -149,7 +247,7 @@ export function fitText(value: string, bounds: Bounds, size: number, fontFace: P
 /** Pure, authoritative inch geometry for both browser previews and native PPTX. */
 const LEGACY_LAYOUT: Record<string, PresentationSlide["layout"]> = {
   cover: "title", section: "statement", agenda: "split", bullets: "split", photo: "split", quote: "statement",
-  stats: "cards", process: "timeline", compare: "cards", figure: "split", closing: "statement",
+  stats: "cards", process: "timeline", compare: "cards", figure: "split", portrait: "split", wide: "split", closing: "statement",
 };
 
 export function layoutSlide(input: PresentationSlide, theme: PresentationTheme, index = 0, total = 1, artDirection?: ArtDirection, paletteId?: PresentationPalette): SlideScene {
@@ -337,14 +435,9 @@ export function layoutSlide(input: PresentationSlide, theme: PresentationTheme, 
     }
   }
   text(`${String(index + 1).padStart(2, "0")} / ${String(total).padStart(2, "0")}`, 11.25, 7.02, 1.35, 0.25, 10, { color: palette.muted, align: "right" });
+  // Tiny user boxes may require sub-9pt text; retain all words and flag QA.
+  applyAdjustments(elements, slide, (element) => textSizes.get(element) ?? element.fontSize);
   for (const element of elements) {
-    const adjustment = element.editKey && slide.adjustments?.find((item) => item.target === element.editKey);
-    if (adjustment) {
-      const { x, y, w, h } = adjustment;
-      Object.assign(element, { x, y, w, h });
-      // Tiny user boxes may require sub-9pt text; retain all words and flag QA.
-      if (element.type === "text") Object.assign(element, fitText(element.text, element, textSizes.get(element)!, element.fontFace, element.lineHeight, 0.5));
-    }
     if (element.type === "text" && element.fontSize < 16 && textSizes.get(element)! >= 18 && !issues.some((issue) => issue.code === "small-text")) {
       issues.push({ slideId: slide.id, code: "small-text", severity: "warning", message: "Teks diperkecil untuk menjaga batas slide. Ringkas isi atau perbesar elemen agar nyaman dibaca saat presentasi." });
     }

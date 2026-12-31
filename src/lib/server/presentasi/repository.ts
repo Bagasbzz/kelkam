@@ -5,7 +5,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
 import { deckSchema, slideSchema, type PresentationDeck, type PresentationSlide, type PresentationTheme } from "@/lib/presentation/model";
 import { assertRevision, enforceAiDeck, generateSchema, reviseSchema, chatTurnSchema, nextEnvelope, PresentationError, projectPayload, readEnvelope, planInputSchema, MAX_CHAT_CONTENT, MAX_CHAT_MESSAGES, MAX_CHAT_SLIDES, MAX_PRESENTATION_MATERIALS, type PresentationChatMessage, type PresentationEnvelope, type PresentationPlanInput, type RunOperation } from "./state";
-import { releasedArtNote, releaseInvalidArt, validatePresentationArt } from "./art";
+import { fitArtLayouts, releasedArtNote, releaseInvalidArt, validatePresentationArt } from "./art";
 import { STYLE_EXAMPLES } from "@/lib/presentation/design";
 import { deckDesignSchema, type DeckDesign } from "@/lib/presentation/model";
 import { saveUpload } from "@/lib/storage/upload";
@@ -519,7 +519,7 @@ export async function commitPresentationRun(ownerId: string, projectId: string, 
     // Satu id gambar yang salah hanya melepas gambar di slide itu; slide lain tetap tersimpan.
     const allowed = attachedArt(state, [ownLogo]);
     const { slides, design, released } = await releaseInvalidArt(ownerId, projectId, deck, state.deck, tx, allowed);
-    deck = { ...deck, slides, ...(design ? { design } : {}) };
+    deck = { ...deck, slides: await fitArtLayouts(ownerId, slides, state.deck), ...(design ? { design } : {}) };
     await validatePresentationArt(ownerId, projectId, deck, state.deck, tx, "generated", allowed);
     const proposedRevision = state.revision + 1;
     await writeProject(tx, ownerId, { ...state, proposal: { runId, baseRevision: state.revision, deck } });

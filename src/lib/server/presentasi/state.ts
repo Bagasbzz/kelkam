@@ -166,6 +166,18 @@ export function projectPayload(state: PresentationEnvelope) {
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const content = (slide: PresentationSlide) => ({ title: slide.title, eyebrow: slide.eyebrow, body: slide.body, notes: slide.notes, source: slide.source });
 
+/**
+ * AI memilih komposisi, bukan koordinat bebas. Posisi manual pengguna dipertahankan hanya bila komposisi dan
+ * gambarnya sama; posisi lama di komposisi baru membuat judul menabrak label dan bingkai tertinggal.
+ */
+function withUserPositions(slide: PresentationSlide, original?: PresentationSlide): PresentationSlide {
+  const { adjustments: _fromModel, ...rest } = slide;
+  void _fromModel;
+  const kept = original && original.layout === slide.layout && original.body.length === slide.body.length
+    ? original.adjustments?.filter((item) => item.target !== "art" || original.art?.fileId === slide.art?.fileId) : undefined;
+  return { ...rest, ...(kept?.length ? { adjustments: kept } : {}) };
+}
+
 /** Model output is never authority for locks, scope, identity or preserve mode. */
 export function enforceAiDeck(current: PresentationDeck, output: unknown, operation: RunOperation, evidenceText = ""): PresentationDeck {
   const parsed = deckSchema.safeParse(output);
@@ -193,7 +205,7 @@ export function enforceAiDeck(current: PresentationDeck, output: unknown, operat
       const original = current.slides.find((item) => item.id === slide.id);
       if (original?.locked) return original;
       return {
-        ...slide, locked: original?.locked ?? false,
+        ...withUserPositions(slide, original), locked: original?.locked ?? false,
         ...(motion !== undefined ? { visual: { motif: "none" as const, background: "solid" as const, ...slide.visual, motion } } : {}),
         source: slide.source && (sources.includes(slide.source) || (original && equal(content(original), content(slide)))) ? slide.source : "",
       };
@@ -218,7 +230,8 @@ export function enforceAiDeck(current: PresentationDeck, output: unknown, operat
       throw new PresentationError(400, "Revisi hanya boleh mengubah slide yang dipilih.");
     }
   });
-  let revised = { ...proposed.slides[index], id: original.id, locked: original.locked };
+  let revised: PresentationSlide = { ...proposed.slides[index], id: original.id, locked: original.locked };
+  revised = withUserPositions(revised, original);
   if (operation.preserve === "content") revised = { ...revised, ...content(original) };
   if (operation.preserve === "design") {
     revised.layout = original.layout;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type PointerEvent, type KeyboardEvent } from "react";
-import { adjustSlideElement, constrainBounds, renderSlideSvg, SLIDE_HEIGHT, SLIDE_WIDTH, type Bounds } from "@/lib/presentation/layout";
+import { adjustSlideElement, boundsInGroup, constrainBounds, groupBounds, renderSlideSvg, SLIDE_HEIGHT, SLIDE_WIDTH, type Bounds } from "@/lib/presentation/layout";
 import { sceneFor } from "@/lib/presentation/design";
 import type { PresentationDeck, PresentationSlide } from "@/lib/presentation/model";
 import styles from "./presentation.module.css";
@@ -60,7 +60,7 @@ export default function SlideCanvas({ deck, index, disabled, selected, onSelect,
     gesture.current = null;
     const pending = pendingBounds.current;
     const changed = pending && (["x", "y", "w", "h"] as const).some((key) => Math.abs(pending.bounds[key] - current.origin[key]) > 0.0001);
-    if (pending && changed && !disabled && !cancelled) onChange(setObjectBounds(slide, pending.target, pending.bounds));
+    if (pending && changed && !disabled && !cancelled) onChange(placeGroup(pending.target, pending.bounds));
     pendingBounds.current = null;
     setDraft(null);
   }
@@ -71,19 +71,27 @@ export default function SlideCanvas({ deck, index, disabled, selected, onSelect,
     const delta = arrows[event.key as keyof typeof arrows];
     if (!delta) return;
     event.preventDefault(); const step = event.shiftKey ? 0.2 : 0.05;
-    onChange(setObjectBounds(slide, target, { ...bounds, x: bounds.x + delta[0] * step, y: bounds.y + delta[1] * step }));
+    onChange(placeGroup(target, constrainBounds({ ...bounds, x: bounds.x + delta[0] * step, y: bounds.y + delta[1] * step })));
   }
 
-  const previewSlide = draft ? setObjectBounds(slide, draft.target, draft.bounds) : slide;
+  /** Pengguna menggeser seluruh kelompok (kartu + judul + isi, atau bingkai + gambar); yang disimpan posisi objek utamanya. */
+  function placeGroup(target: EditTarget, bounds: Bounds) {
+    const main = elements.find((element) => element.editKey === target);
+    const group = groupBounds(scene.elements, target);
+    return setObjectBounds(slide, target, main && group ? boundsInGroup(main, group, bounds) : bounds);
+  }
+
+  const previewSlide = draft ? placeGroup(draft.target, draft.bounds) : slide;
   const previewSvg = draft ? renderSlideSvg(sceneFor(deck, index, previewSlide)) : svg;
   return <><div className={styles.canvasWrap} ref={surface}>
     <div className={styles.preview} role="img" aria-label={`Slide ${index + 1}: ${slide.title}`} dangerouslySetInnerHTML={{ __html: previewSvg }} />
     {elements.map((element) => {
       const target = element.editKey as EditTarget;
-      const bounds = draft?.target === target ? draft.bounds : element;
+      const group = groupBounds(scene.elements, target) ?? element;
+      const bounds = draft?.target === target ? draft.bounds : group;
       return <div key={target} className={`${styles.objectBox} ${selected === target ? styles.selectedObject : ""}`} style={{ left: `${bounds.x / SLIDE_WIDTH * 100}%`, top: `${bounds.y / SLIDE_HEIGHT * 100}%`, width: `${bounds.w / SLIDE_WIDTH * 100}%`, height: `${bounds.h / SLIDE_HEIGHT * 100}%` }}>
-        <button aria-label={`Pilih dan geser ${TARGET_LABELS[target]}`} className={styles.objectHit} aria-pressed={selected === target} onFocus={() => onSelect(target)} onClick={() => onSelect(target)} onPointerDown={(e) => begin(e, target, element, "move")} onPointerMove={moved} onPointerUp={(e) => finish(e)} onPointerCancel={(e) => finish(e, true)} onLostPointerCapture={(e) => finish(e, true)} onKeyDown={(e) => keyMove(e, target, element)} />
-        {selected === target && !disabled && <button aria-label={`Ubah ukuran ${TARGET_LABELS[target]}`} className={styles.resizeHandle} onPointerDown={(e) => begin(e, target, element, "resize")} onPointerMove={moved} onPointerUp={(e) => finish(e)} onPointerCancel={(e) => finish(e, true)} onLostPointerCapture={(e) => finish(e, true)} />}
+        <button aria-label={`Pilih dan geser ${TARGET_LABELS[target]}`} className={styles.objectHit} aria-pressed={selected === target} onFocus={() => onSelect(target)} onClick={() => onSelect(target)} onPointerDown={(e) => begin(e, target, group, "move")} onPointerMove={moved} onPointerUp={(e) => finish(e)} onPointerCancel={(e) => finish(e, true)} onLostPointerCapture={(e) => finish(e, true)} onKeyDown={(e) => keyMove(e, target, group)} />
+        {selected === target && !disabled && <button aria-label={`Ubah ukuran ${TARGET_LABELS[target]}`} className={styles.resizeHandle} onPointerDown={(e) => begin(e, target, group, "resize")} onPointerMove={moved} onPointerUp={(e) => finish(e)} onPointerCancel={(e) => finish(e, true)} onLostPointerCapture={(e) => finish(e, true)} />}
       </div>;
     })}
   </div>

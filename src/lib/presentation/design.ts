@@ -1,5 +1,5 @@
 import { FONT_PAIRS, inspectSlide, type DeckDesign, type FrameStyle, type PresentationDeck, type PresentationFont, type PresentationSlide, type SlideArt, type SlideEditTarget } from "./model";
-import { fitText, layoutSlide, SLIDE_HEIGHT, SLIDE_WIDTH, type Bounds, type ShapeElement, type SlideElement, type SlideScene, type TextElement } from "./layout";
+import { applyAdjustments, fitText, layoutSlide, SLIDE_HEIGHT, SLIDE_WIDTH, type Bounds, type ShapeElement, type SlideElement, type SlideScene, type TextElement } from "./layout";
 import { drawBackdrop, drawMotif, glyphPoints, styleGenes, type MotifColors } from "./motifs";
 
 import { contrast, luminance, mix, readableOn } from "./color";
@@ -475,6 +475,8 @@ export function layoutDesignedSlide(slide: PresentationSlide, design: DeckDesign
       });
       break;
     }
+    case "portrait":
+    case "wide":
     case "figure": {
       header();
       title({ x: contentX, y: 1.0, w: contentW, h: 1.0 }, 30);
@@ -500,13 +502,8 @@ export function layoutDesignedSlide(slide: PresentationSlide, design: DeckDesign
     }
   }
 
+  applyAdjustments(elements, slide, (element) => textSizes.get(element) ?? element.fontSize);
   for (const element of elements) {
-    const adjustment = element.editKey && slide.adjustments?.find((item) => item.target === element.editKey);
-    if (adjustment) {
-      const { x, y, w, h } = adjustment;
-      Object.assign(element, { x, y, w, h });
-      if (element.type === "text") Object.assign(element, fitText(element.text, element, textSizes.get(element) ?? element.fontSize, element.fontFace, element.lineHeight, 0.5, element.bold));
-    }
     if (element.type === "text" && element.editKey && element.fontSize < 14 && (textSizes.get(element) ?? 0) >= 18 && !issues.some((issue) => issue.code === "small-text")) {
       issues.push({ slideId: slide.id, code: "small-text", severity: "warning", message: "Teks diperkecil agar muat. Ringkas isi atau perbesar kotaknya agar nyaman dibaca." });
     }

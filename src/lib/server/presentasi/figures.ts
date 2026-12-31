@@ -8,13 +8,12 @@
  */
 import { randomUUID } from "node:crypto";
 import type { PresentationSlide } from "@/lib/presentation/model";
+import { SHOWS_ART } from "@/lib/presentation/image-layout";
 import { documentFigures, figureDisplayCaption, figureSlideTitle, type DocumentFigure } from "@/lib/presentation/document-figures";
 import { MAX_CHAT_SLIDES } from "./state";
 
 export { documentFigures, type DocumentFigure };
 
-/** Komposisi yang menampilkan gambar slide di depan isi. Komposisi lain tidak menampilkan gambar non-latar. */
-const SHOWS_ART = new Set<PresentationSlide["layout"]>(["figure", "photo", "bullets", "split"]);
 /** Batas aset gambar per deck adalah 12 (`MAX_ART_ASSETS` di art.ts); satu disisakan untuk logo kampus. */
 const FIGURE_ASSET_LIMIT = 11;
 

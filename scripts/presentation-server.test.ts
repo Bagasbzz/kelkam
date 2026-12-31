@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import * as imageLayout from "../src/lib/presentation/image-layout.ts";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -276,7 +277,8 @@ test("art job input is strict and bounded", () => {
   }
 });
 
-async function isolatedArt(modules: Record<string, unknown>) {
+async function isolatedArt(given: Record<string, unknown>) {
+  const modules: Record<string, unknown> = { "@/lib/presentation/image-layout": imageLayout, ...given };
   const source = await readFile(new URL("../src/lib/server/presentasi/art.ts", import.meta.url), "utf8");
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }, reportDiagnostics: true });
   assert.equal(compiled.diagnostics?.length ?? 0, 0);
