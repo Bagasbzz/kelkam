@@ -109,7 +109,7 @@ export async function exportDeckPptx(input: unknown, options: PresentationExport
         page.addShape(pptx.ShapeType.line, { x, y, w, h, objectName, flipV: element.flipV, line: { color: element.color, width: element.lineWidth, transparency: Math.round((1 - (element.opacity ?? 1)) * 100), beginArrowType: "none", endArrowType: "none", ...(element.dash ? { dashType: element.dash === "dot" ? "sysDot" as const : "dash" as const } : {}) } });
       }
     });
-    page.addNotes([slide.notes || "Tidak ada catatan pembicara.", `Sumber: ${slide.source || "Belum dicantumkan."}`].join("\n\n"));
+    page.addNotes([slide.notes || "Tidak ada catatan pembicara.", ...(slide.source.trim() ? [`Sumber: ${slide.source}`] : [])].join("\n\n"));
   });
 
   const output = await pptx.write({ outputType: "nodebuffer", compression: true });

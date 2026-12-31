@@ -66,3 +66,11 @@ test("info sampul yang panjang membungkus dengan 14 pt, tidak mengecil", () => {
     for (const element of sceneFor(deck, 0).elements) if (element.type === "text" && element.editKey?.startsWith("body-")) assert.ok(element.fontSize >= MIN_BODY_PT && element.y + element.h <= 7.5, `${template.id}: ${element.fontSize} pt`);
   }
 });
+
+test("catatan pembicara tidak menulis baris sumber bila sumbernya kosong", async () => {
+  const zip = await open(deckOf([slide("bullets", { body: ["Isi."], notes: "Jelaskan pelan.", source: "" }), slide("bullets", { body: ["Isi."], source: "Buku A (2024)" }), slide("bullets", { body: ["Isi."] })]));
+  const notes = await Promise.all([1, 2, 3].map(async (n) => plain(await xmlOf(zip, `ppt/notesSlides/notesSlide${n}.xml`))));
+  assert.match(notes[0], /Jelaskan pelan\./);
+  assert.doesNotMatch(notes[0] + notes[2], /Sumber|Belum dicantumkan/);
+  assert.match(notes[1], /Sumber: Buku A \(2024\)/);
+});
