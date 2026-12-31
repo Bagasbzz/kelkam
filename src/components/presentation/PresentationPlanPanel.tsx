@@ -181,12 +181,16 @@ interface PanelProps {
   onError: (message: string) => void;
 }
 
+/** Gambar dimuat bertahap: laporan bisa memuat puluhan gambar besar. */
+export const FIGURES_PER_PAGE = 12;
+
 /** Gambar dari dokumen/laporan pengguna beserta slide yang memakainya. */
 function DocumentFigures({ figures, deck }: { figures: DocumentFigure[]; deck: PresentationDeck }) {
+  const [limit, setLimit] = useState(FIGURES_PER_PAGE);
   return <section>
     <div className={styles.panelRow}><h3>Gambar dari bahan</h3><span>{figures.length} gambar</span></div>
     <p className={styles.help}>Diagram, flowchart, dan gambar dari laporan atau dokumen Anda. AI menanyakan dulu gambar mana yang dimasukkan, dan gambar selalu tampil utuh. Anda juga bisa memasangnya sendiri di Edit slide, tombol Gambar dari bahan.</p>
-    <div className={styles.figureGrid}>{figures.map((figure) => {
+    <div className={styles.figureGrid}>{figures.slice(0, limit).map((figure) => {
       const used = deck.slides.findIndex((slide) => slide.art?.fileId === figure.fileId);
       return <figure key={figure.fileId}>
         <span className={styles.figureThumb} style={{ backgroundImage: `url("${imageHref(figure.fileId)}")` }} aria-hidden="true" />
@@ -194,6 +198,7 @@ function DocumentFigures({ figures, deck }: { figures: DocumentFigure[]; deck: P
         <small>{used >= 0 ? <><Check size={12} /> Slide {used + 1}</> : "Belum dipakai"}</small>
       </figure>;
     })}</div>
+    {figures.length > limit && <button type="button" className={styles.secondaryAction} onClick={() => setLimit(limit + FIGURES_PER_PAGE)}>{`Tampilkan ${Math.min(FIGURES_PER_PAGE, figures.length - limit)} gambar lagi`}</button>}
   </section>;
 }
 

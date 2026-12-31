@@ -22,7 +22,9 @@ const MATERIAL_TOOLS = new Set(["listMaterialFiles", "readMaterialFile", "viewMa
 export const ASK_USER_TOOL = "askUser";
 export const WRITE_SLIDES_TOOL = "writeSlides";
 export const FINISH_DECK_TOOL = "finishDeck";
-export const CHAT_TOOL_NAMES = new Set([ASK_USER_TOOL, "readReport", "setPlan", WRITE_SLIDES_TOOL, FINISH_DECK_TOOL, ...MATERIAL_TOOLS]);
+/** Gambar dokumen per halaman daftar; sisanya dibaca dengan listFigures. */
+export const FIGURE_PAGE = 40;
+export const CHAT_TOOL_NAMES = new Set([ASK_USER_TOOL, "readReport", "listFigures", "setPlan", WRITE_SLIDES_TOOL, FINISH_DECK_TOOL, ...MATERIAL_TOOLS]);
 
 const writeSlidesSchema = z.object({
   title: z.string().max(120).optional(),
@@ -57,6 +59,17 @@ export const CHAT_TOOLS: Tool[] = [
   {
     type: "function",
     function: {
+      name: "listFigures",
+      description: `Daftar gambar dari dokumen/laporan pengguna beserta keterangannya, ${FIGURE_PAGE} per halaman. Pakai offset untuk halaman berikutnya selama adaLanjutan=true, atau cari untuk menyaring keterangan (mis. "activity diagram").`,
+      parameters: {
+        type: "object", additionalProperties: false,
+        properties: { offset: { type: "number" }, cari: { type: "string" } },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "setPlan",
       description: "Simpan rencana presentasi: tujuan, audiens, durasi, kepadatan teks, template, preset animasi (animation: none|halus|dinamis|ceria|ketik), urutan slide, bagian bahan yang dipakai, dan usulan gambar. Rencana tersimpan permanen dan tidak hilang walau percakapan panjang. Gambar di rencana hanya usulan, tidak membuat gambar.",
       parameters: z.toJSONSchema(planInputSchema) as Record<string, unknown>,
@@ -84,6 +97,7 @@ export const CHAT_TOOLS: Tool[] = [
 export const chatToolLabel = (name: string): string | null => ({
   [ASK_USER_TOOL]: "Menyiapkan pertanyaan untuk Anda...",
   readReport: "Membaca laporan...",
+  listFigures: "Melihat daftar gambar dokumen...",
   setPlan: "Menyimpan rencana presentasi...",
   [WRITE_SLIDES_TOOL]: "Menulis slide...",
   [FINISH_DECK_TOOL]: "Merakit dan memvalidasi presentasi...",
@@ -133,6 +147,14 @@ export async function runChatTool(name: string, args: Record<string, unknown>, c
       if (error instanceof PresentationError) return { error: error.message };
       throw error;
     }
+  }
+  if (name === "listFigures") {
+    const words = typeof args.cari === "string" ? args.cari.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8) : [];
+    const all = documentFigures(state).filter((figure) => words.every((word) => figure.title.toLowerCase().includes(word)));
+    const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+    const page = all.slice(offset, offset + FIGURE_PAGE);
+    const next = offset + page.length;
+    return { totalGambar: all.length, offset, gambar: page.map(({ fileId, title }) => ({ fileId, title })), adaLanjutan: next < all.length, ...(next < all.length ? { offsetBerikutnya: next } : {}) };
   }
   if (name === "setPlan") {
     if (!ctx.claimToken) return { error: "Klaim worker diperlukan untuk menyimpan rencana." };
@@ -209,7 +231,7 @@ export function chatSystemPrompt(input: {
     `DESAIN KHUSUS. Setiap presentasi dibuat unik. Di setPlan pilih templateId sebagai titik awal, lalu bila perlu sesuaikan setPlan.design dengan topik dan institusi: primary, accent, background, surface, text (hex 6 digit tanpa #, serasi dan kontras; warna template sudah serasi, ubah hanya bila topik, kampus, atau pengguna butuh warna lain; bentuk, tekstur, dan tata letak mengikuti template), fonts (pilih satu sesuai suasana topik, ${CATALOG_PAIR_IDS.map((id) => `${id} = ${FONT_PAIRS[id].mood}`).join("; ")}), institution (nama kampus bila diketahui), logo (fileId gambar logo kampus dari 'Gambar tersedia' bila pengguna melampirkannya). Contoh: topik lingkungan memakai hijau, teknologi biru atau gelap, kampanye warna berani. Animasi mengikuti keinginan pengguna dan WAJIB ditanyakan: sebelum setPlan, bila pengguna belum menyebut soal animasi, tanyakan sekali lewat askUser "Mau ditambah animasi slide?" dengan pilihan "Tanpa animasi", "Halus (muncul memudar bertahap)", "Dinamis (naik dan bergeser)", "Ceria (memantul)", "Ketik (judul muncul per kata)". Boleh digabung dengan pertanyaan lain dalam satu giliran. Isi setPlan.animation sesuai jawaban (none|halus|dinamis|ceria|ketik); bila pengguna menolak, tidak menjawab, atau tidak jelas, isi none. Jangan memilih animasi sendiri.`,
     `FORMAT SLIDE. Kirim slide lewat writeSlides (judul deck di title pada panggilan pertama). Jangan memakai commit_deck pada percakapan ini. Pakai layout berikut dan variasikan ritmenya (hindari layout sama berturut-turut):\n- ${LAYOUT_GUIDE}\n Judul maksimum 120, eyebrow 60 (kosongkan eyebrow di semua slide kecuali cover dan section: label kecil di atas judul adalah ciri PPT buatan AI), body maksimum 4 string masing-masing maksimum 220, notes ringkas sekitar 300 sampai 500 karakter (batas 2000), source maksimum 350. Semua ID slide adalah UUID baru, kecuali slide yang sudah ada; untuk revisi, pertahankan slide yang tidak berubah dengan keepSlideIds alih-alih menulis ulang. Tidak ada HTML, URL, atau field tambahan. Slide.visual opsional {motif: network|campus|botanical|megaphone|orbit|none, background: solid|halftone|grid|spotlight}; jangan mengisi visual.motion karena animasi diatur untuk seluruh deck lewat setPlan.animation. Jangan membuat koordinat atau adjustments pada slide baru; pertahankan persis pada slide lama dan slide terkunci.`,
     "TANDA BACA. Jangan pernah memakai em dash (—) atau en dash (–) di judul, isi, catatan, maupun jawaban chat; itu ciri khas teks AI. Pakai koma, titik dua, titik, atau tanda kurung.",
-    "GAMBAR DARI DOKUMEN. Status 'Gambar dari dokumen' berisi gambar yang ada di laporan atau bahan pengguna (activity diagram, use case, flowchart, ERD, tabel, tangkapan layar, foto). Bila daftar itu tidak kosong dan pengguna belum menjawab, TANYAKAN dulu lewat askUser apakah ingin dimasukkan ke slide: sebut judul gambarnya (paling banyak 8, sisanya diringkas) dan beri pilihan seperti \"Masukkan semua\", \"Hanya yang saya sebut\", \"Tanpa gambar dari dokumen\". Boleh digabung dengan pertanyaan lain dalam satu giliran. Lalu isi setPlan.figures dengan fileId yang disetujui (maksimum 10; [] bila pengguna menolak); setPlan ditolak bila figures belum diisi. Pasang setiap gambar yang disetujui di slide yang membahas isinya, satu gambar per slide: diagram, flowchart, dan tabel memakai layout figure (body[0] keterangan sama dengan judul gambar tanpa nama file, misalnya \"Gambar 3.2 Activity diagram login\"; body[1..2] penjelasan singkat bila perlu); foto dan tangkapan layar boleh memakai photo atau bullets. art.role selalu cutout agar gambar tampil utuh, tidak dipotong. Gambar yang disetujui tetapi belum dipasang ditambahkan server sebagai slide figure sebelum penutup.",
+    "GAMBAR DARI DOKUMEN. Status 'Gambar dari dokumen' berisi gambar yang ada di laporan atau bahan pengguna (activity diagram, use case, flowchart, ERD, tabel, tangkapan layar, foto). Bila daftar itu tidak kosong dan pengguna belum menjawab, TANYAKAN dulu lewat askUser apakah ingin dimasukkan ke slide: sebut judul gambarnya (paling banyak 8 yang paling relevan, sisanya sebutkan jumlahnya) dan beri pilihan seperti \"Masukkan semua\", \"Hanya yang saya sebut\", \"Tanpa gambar dari dokumen\". Boleh digabung dengan pertanyaan lain dalam satu giliran. Lalu isi setPlan.figures dengan fileId yang disetujui (maksimum 10; [] bila pengguna menolak); setPlan ditolak bila figures belum diisi. Pasang setiap gambar yang disetujui di slide yang membahas isinya, satu gambar per slide: diagram, flowchart, dan tabel memakai layout figure (body[0] keterangan sama dengan judul gambar tanpa nama file, misalnya \"Gambar 3.2 Activity diagram login\"; body[1..2] penjelasan singkat bila perlu); foto dan tangkapan layar boleh memakai photo atau bullets. art.role selalu cutout agar gambar tampil utuh, tidak dipotong. Gambar yang disetujui tetapi belum dipasang ditambahkan server sebagai slide figure sebelum penutup.",
     "GAMBAR AI. Anda tidak membuat gambar sendiri. Slide.art {fileId, role: hero|background|cutout, alt} hanya boleh memakai fileId dari daftar 'Gambar dari dokumen' atau 'Gambar tersedia'. Untuk slide yang paling terbantu ilustrasi (pembuka, konsep utama, penutup), usulkan 2 sampai 5 gambar baru di setPlan.images (slide, prompt, role). Ikuti 'Preferensi gambar AI' di status: bila 'tanpa gambar AI', jangan mengusulkan setPlan.images sama sekali. Bila pengguna mengatakan tidak mau gambar AI, isi setPlan.aiImages dengan \"off\" dan jangan menanyakannya lagi. Usulan bukan gambar jadi: gambar memakai kuota AI dan hanya dibuat setelah pengguna menekan tombol di panel Rencana, kecuali preferensinya 'buat otomatis'. Jangan mengatakan gambar sudah atau akan dibuat bila belum disetujui. Logo kampus hanya untuk setPlan.design.logo dan tampil kecil di sampul; jangan pernah memakainya sebagai art. Untuk menghapus gambar dari slide, termasuk sampul, kirim ulang slide itu lewat writeSlides dengan id yang sama tanpa field art; jangan memakai keepSlideIds untuk slide itu dan jangan mengusulkan gambar pengganti kecuali diminta. Prompt gambar menjelaskan objek dan suasana, tanpa teks di dalam gambar. Jangan mengarang fileId.",
     isFresh(state)
       ? "PROYEK BARU. Deck saat ini hanya sampul sementara agar editor valid. Jangan pakai isinya; susun deck baru dengan judul sesuai topik pengguna."
@@ -255,9 +277,11 @@ function figureBlock(state: PresentationEnvelope, availableArt: { fileId: string
   const logos = new Set(logoFileIds(state));
   const other = availableArt.filter((item) => !ids.has(item.fileId) && !logos.has(item.fileId));
   const approved = state.plan?.figures;
+  const listed = figures.slice(0, FIGURE_PAGE);
+  const more = figures.length > listed.length ? `\nDaftar di atas memuat ${listed.length} dari ${figures.length} gambar. Baca sisanya dengan listFigures (offset=${listed.length}, atau cari) sebelum bertanya atau memilih.` : "";
   const status = !figures.length ? "Gambar dari dokumen: tidak ada."
-    : approved === undefined ? `${wrap("Gambar dari dokumen", figures, 12000)}\nBELUM DITANYAKAN: tanyakan ke pengguna gambar mana yang dimasukkan ke slide sebelum setPlan.`
-    : `${wrap("Gambar dari dokumen", figures, 12000)}\nDisetujui pengguna (setPlan.figures): ${approved.length ? approved.join(", ") : "tidak ada (pengguna menolak)"}.`;
+    : approved === undefined ? `${wrap("Gambar dari dokumen", listed, 14000)}${more}\nBELUM DITANYAKAN: tanyakan ke pengguna gambar mana yang dimasukkan ke slide sebelum setPlan.`
+    : `${wrap("Gambar dari dokumen", listed, 14000)}${more}\nDisetujui pengguna (setPlan.figures): ${approved.length ? approved.join(", ") : "tidak ada (pengguna menolak)"}.`;
   return `Preferensi gambar AI: ${AI_IMAGE_STATUS[state.aiImages ?? "ask"]}.\n\n${status}\n\n${wrap("Gambar tersedia", other, 8000)}\n\nLogo kampus (hanya untuk setPlan.design.logo, jangan dipakai sebagai art slide): ${logos.size ? [...logos].join(", ") : "tidak ada"}.`;
 }
 

@@ -212,6 +212,44 @@ test("Presentasi: foto besar (> 4 MB) di DOCX diperkecil dan tetap masuk, bukan 
   }
 });
 
+test("Presentasi: 45 gambar berketerangan di DOCX terbaca semua dan bisa dibaca AI per halaman", async (t) => {
+  await storage(t);
+  const { createCanvas } = await import("@napi-rs/canvas");
+  const { ImageRun } = await import("docx");
+  const { saveUpload } = await import("../src/lib/storage/upload.ts");
+  const { extractMaterialImages } = await import("../src/lib/server/presentasi/material-images.ts");
+  const { chatStateBlocks, runChatTool, FIGURE_PAGE } = await import("../src/lib/server/presentasi/chat.ts");
+  const { envelopeSchema } = await import("../src/lib/server/presentasi/state.ts");
+  const { createStarterDeck } = await import("../src/lib/presentation/model.ts");
+  const COUNT = 45;
+  const png = (n: number) => {
+    const c = createCanvas(420, 300);
+    const g = c.getContext("2d");
+    g.fillStyle = "white"; g.fillRect(0, 0, 420, 300);
+    for (let i = 0; i < 60; i++) { g.fillStyle = `rgb(${(n * 37 + i * 11) % 255},${(i * 29) % 255},${(n * 13) % 255})`; g.fillRect((i * 53 + n) % 400, (i * 31) % 280, 30, 12); }
+    return c.toBuffer("image/png");
+  };
+  const children = Array.from({ length: COUNT }, (_, i) => [
+    new Paragraph({ children: [new ImageRun({ type: "png", data: png(i + 1), transformation: { width: 210, height: 150 } })] }),
+    new Paragraph({ children: [new TextRun(`Gambar 4.${i + 1} Tampilan halaman ke-${i + 1}`)] }),
+  ]).flat();
+  const buffer = await Packer.toBuffer(new Document({ sections: [{ children }] }));
+  const saved = await saveUpload({ ownerId: "owner-p", buffer, originalName: "laporan.docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+  const images = await extractMaterialImages("owner-p", saved.id, "laporan.docx");
+  assert.equal(images.length, COUNT);
+  images.forEach((image, i) => assert.ok(image.title.startsWith(`Gambar 4.${i + 1} Tampilan halaman ke-${i + 1}`), image.title));
+
+  const state = envelopeSchema.parse({ kind: "presentation", schemaVersion: 1, revision: 1, updatedAt: "2026-12-01T00:00:00.000Z", deck: createStarterDeck("editorial"), history: [], materials: [{ id: "m1", fileId: saved.id, title: "Laporan", fileName: "laporan.docx", kind: "docx", images }] });
+  const block = chatStateBlocks({ state, availableArt: [], proposalPending: false }, "run").find((item) => item.key === "gambar")!.text;
+  assert.ok(block.includes(images[FIGURE_PAGE - 1].fileId) && !block.includes(images[FIGURE_PAGE].fileId));
+  assert.match(block, new RegExp(`${FIGURE_PAGE} dari ${COUNT} gambar`));
+  const list = (args: Record<string, unknown>) => runChatTool("listFigures", args, {} as never, state) as Promise<{ gambar: { fileId: string }[]; adaLanjutan: boolean; offsetBerikutnya?: number; totalGambar: number }>;
+  const seen: string[] = [];
+  for (let offset: number | undefined = 0; offset !== undefined;) { const page = await list({ offset }); seen.push(...page.gambar.map((item) => item.fileId)); assert.ok(JSON.stringify(page).length < 14_000); offset = page.offsetBerikutnya; }
+  assert.deepEqual(seen, images.map((image) => image.fileId));
+  assert.deepEqual((await list({ cari: "ke-45" })).gambar.map((item) => item.fileId), [images[44].fileId]);
+});
+
 test("gambar DOCX berurutan sesuai dokumen dan lembar kontak memuat beberapa foto dalam satu gambar", async () => {
   const { createCanvas } = await import("@napi-rs/canvas");
   const { ImageRun } = await import("docx");

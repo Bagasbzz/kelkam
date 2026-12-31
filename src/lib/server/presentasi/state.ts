@@ -38,7 +38,10 @@ export const MAX_CHAT_CONTENT = 4000;
 export const MAX_PRESENTATION_MATERIALS = 12;
 export const MAX_CHAT_SLIDES = 20;
 /** Gambar dari satu dokumen bahan (logo, diagram, flowchart, tangkapan layar). */
-export const MAX_MATERIAL_IMAGES = 12;
+/** Gambar tersimpan per dokumen. Dulu 12 (termasuk logo) sehingga hanya sekitar 11 gambar pertama yang terbaca. */
+export const MAX_MATERIAL_IMAGES = 100;
+/** Gambar dari laporan tertaut, gabungan semua dokumennya. */
+export const MAX_SOURCE_FIGURES = 100;
 export const PLAN_DENSITIES = ["ringkas", "seimbang", "padat"] as const;
 const short = (max: number) => z.string().trim().max(max);
 
@@ -110,7 +113,7 @@ const sourceSchema = z.object({
   linkedAt: z.string().datetime(),
   title: short(200),
   draftChars: z.number().int().min(0),
-  figures: z.array(z.object({ fileId: materialSchema.shape.fileId, title: short(200) }).strict()).max(20),
+  figures: z.array(z.object({ fileId: materialSchema.shape.fileId, title: short(200) }).strict()).max(MAX_SOURCE_FIGURES),
 }).strict();
 export type PresentationSource = z.infer<typeof sourceSchema>;
 

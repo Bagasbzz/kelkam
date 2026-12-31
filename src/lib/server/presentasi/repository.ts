@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
 import { deckSchema, slideSchema, type PresentationDeck, type PresentationSlide, type PresentationTheme } from "@/lib/presentation/model";
-import { assertRevision, enforceAiDeck, generateSchema, reviseSchema, chatTurnSchema, nextEnvelope, PresentationError, projectPayload, readEnvelope, planInputSchema, MAX_CHAT_CONTENT, MAX_CHAT_MESSAGES, MAX_CHAT_SLIDES, MAX_PRESENTATION_MATERIALS, type PresentationChatMessage, type PresentationEnvelope, type PresentationPlanInput, type RunOperation } from "./state";
+import { assertRevision, enforceAiDeck, generateSchema, reviseSchema, chatTurnSchema, nextEnvelope, PresentationError, projectPayload, readEnvelope, planInputSchema, MAX_CHAT_CONTENT, MAX_CHAT_MESSAGES, MAX_CHAT_SLIDES, MAX_PRESENTATION_MATERIALS, MAX_SOURCE_FIGURES, type PresentationChatMessage, type PresentationEnvelope, type PresentationPlanInput, type RunOperation } from "./state";
 import { declinesAiImages, type AiImagePreference } from "@/lib/presentation/ai-images";
 import { IMAGE_LAYOUTS, withoutArt } from "@/lib/presentation/image-layout";
 import { splitCrowdedFigures } from "@/lib/presentation/split-slides";
@@ -352,9 +352,9 @@ async function buildReportSource(ownerId: string, sessionId: string) {
   const embedded: { fileId: string; title: string }[] = [];
   for (const document of documents) {
     const images = await extractMaterialImages(ownerId, document.fileId, document.fileName).catch(() => []);
-    embedded.push(...images.slice(0, 8).map((image) => ({ fileId: image.fileId, title: image.title.slice(0, 200) })));
+    embedded.push(...images.map((image) => ({ fileId: image.fileId, title: image.title.slice(0, 200) })));
   }
-  return { kind: "report" as const, sessionId: report.id, linkedAt: nowIso(), title: (report.title ?? "Laporan").slice(0, 200), draftChars: report.draft.length, figures: [...embedded.filter((item) => item.title.includes(LOGO_MARKER)), ...candidates.filter((item) => ownedIds.has(item.fileId)), ...diagrams, ...embedded.filter((item) => !item.title.includes(LOGO_MARKER))].slice(0, 20) };
+  return { kind: "report" as const, sessionId: report.id, linkedAt: nowIso(), title: (report.title ?? "Laporan").slice(0, 200), draftChars: report.draft.length, figures: [...embedded.filter((item) => item.title.includes(LOGO_MARKER)), ...candidates.filter((item) => ownedIds.has(item.fileId)), ...diagrams, ...embedded.filter((item) => !item.title.includes(LOGO_MARKER))].filter((item, i, all) => all.findIndex((other) => other.fileId === item.fileId) === i).slice(0, MAX_SOURCE_FIGURES) };
 }
 
 /**

@@ -90,8 +90,8 @@ export async function extractMaterialImages(ownerId: string, fileId: string, fil
   if (!buffer) return [];
   // Jatah total mengikuti batas file bahan (100 MB): dulu 40 MB sehingga DOCX penuh foto hanya terbaca sebagian.
   const { images } = await extractImagesFromFile(buffer, fileName, zip
-    ? { maxImages: 150, maxPdfPages: 20, maxTotalBytes: MAX_MATERIAL_FILE_BYTES }
-    : { maxImages: 40, maxPdfPages: 20, maxTotalBytes: MAX_MATERIAL_FILE_BYTES });
+    ? { maxImages: 150, maxPdfPages: 60, maxTotalBytes: MAX_MATERIAL_FILE_BYTES }
+    : { maxImages: 150, maxPdfPages: 60, maxTotalBytes: MAX_MATERIAL_FILE_BYTES });
   const captions = /\.docx$/i.test(fileName) ? await docxCaptions(buffer).catch(() => new Map<string, string>()) : new Map<string, string>();
 
   const measured: Candidate[] = images
