@@ -945,7 +945,8 @@ export function layoutKitSlide(slide: PresentationSlide, design: DeckDesign, ind
         else c.text("Gambar dari laporan akan tampil di sini.", { x: inner.x, y: inner.y + inner.h / 2 - 0.2, w: inner.w, h: 0.4 }, 14, { color: "6B6B6B", align: "center" });
       });
       c.body(0, { x: card.x, y: card.y + card.h + 0.08, w: card.w, h: 0.42 }, 12, { color: t.muted, align: "center" });
-      slide.body.slice(1).forEach((_, i) => c.tag(bodyTag(i + 1), () => cardLabelText(c, kit, { x: area.x + area.w * 0.68, y: top + i * 1.75, w: area.w * 0.32, h: 1.55 }, i + 1, { label: 17, text: 15 })));
+      // Tinggi kartu dihitung dari ruang yang tersisa di kolom, bukan jarak tetap: kartu ketiga dulu keluar dari slide.
+      cardStack(c, kit, slide.body.map((_, i) => i).slice(1), { x: area.x + area.w * 0.67, y: top, w: area.w * 0.33, h: area.y + area.h - top }, top);
       break;
     }
     case "portrait": {

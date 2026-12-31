@@ -5,6 +5,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
 import { deckSchema, slideSchema, type PresentationDeck, type PresentationSlide, type PresentationTheme } from "@/lib/presentation/model";
 import { assertRevision, enforceAiDeck, generateSchema, reviseSchema, chatTurnSchema, nextEnvelope, PresentationError, projectPayload, readEnvelope, planInputSchema, MAX_CHAT_CONTENT, MAX_CHAT_MESSAGES, MAX_CHAT_SLIDES, MAX_PRESENTATION_MATERIALS, type PresentationChatMessage, type PresentationEnvelope, type PresentationPlanInput, type RunOperation } from "./state";
+import { splitCrowdedFigures } from "@/lib/presentation/split-slides";
 import { fitArtLayouts, releasedArtNote, releaseInvalidArt, validatePresentationArt } from "./art";
 import { STYLE_EXAMPLES } from "@/lib/presentation/design";
 import { deckDesignSchema, type DeckDesign } from "@/lib/presentation/model";
@@ -520,9 +521,19 @@ export async function commitPresentationRun(ownerId: string, projectId: string, 
     const allowed = attachedArt(state, [ownLogo]);
     const { slides, design, released } = await releaseInvalidArt(ownerId, projectId, deck, state.deck, tx, allowed);
     deck = { ...deck, slides: await fitArtLayouts(ownerId, slides, state.deck), ...(design ? { design } : {}) };
+    let plan = state.plan;
+    if (operation.operation !== "revise") {
+      const numbered = deck.slides;
+      const split = splitCrowdedFigures(deck, MAX_CHAT_SLIDES, (slide) => JSON.stringify(slide) === JSON.stringify(state.deck.slides.find((item) => item.id === slide.id)));
+      if (split.length !== numbered.length) {
+        deck = { ...deck, slides: split };
+        // Usulan gambar memakai nomor slide; ikat ke id sebelum nomor bergeser karena slide dipecah.
+        if (plan?.images) plan = { ...plan, images: plan.images.map((image) => image.jobId || !numbered[image.slide - 1] ? image : { ...image, slideId: numbered[image.slide - 1].id }) };
+      }
+    }
     await validatePresentationArt(ownerId, projectId, deck, state.deck, tx, "generated", allowed);
     const proposedRevision = state.revision + 1;
-    await writeProject(tx, ownerId, { ...state, proposal: { runId, baseRevision: state.revision, deck } });
+    await writeProject(tx, ownerId, { ...state, ...(plan ? { plan } : {}), proposal: { runId, baseRevision: state.revision, deck } });
     await tx.agentRun.updateMany({
       where: { id: runId, ownerId, kind: "presentasi", sessionId: projectId },
       data: { meta: { ...meta, proposedRevision, baseRevision: state.revision } as Prisma.InputJsonValue },

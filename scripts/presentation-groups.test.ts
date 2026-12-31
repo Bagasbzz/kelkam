@@ -5,6 +5,7 @@ import { KIT_TEMPLATES } from "../src/lib/presentation/kits.ts";
 import { sceneFor } from "../src/lib/presentation/design.ts";
 import { adjustSlideElement, boundsInGroup, groupBounds, type Bounds, type SlideElement, type SlideScene } from "../src/lib/presentation/layout.ts";
 import { captionAndPoints, layoutForArt, withoutArt } from "../src/lib/presentation/image-layout.ts";
+import { MIN_BODY_PT, splitCrowdedFigures } from "../src/lib/presentation/split-slides.ts";
 import { enforceAiDeck } from "../src/lib/server/presentasi/state.ts";
 import { deckSchema, type PresentationDeck, type PresentationSlide, type SlideEditTarget } from "../src/lib/presentation/model.ts";
 
@@ -143,5 +144,41 @@ test("presentasi lama (tanpa kit dan dengan posisi manual) tetap terbuka", () =>
     const scene = sceneFor(deck, 0, deck.slides[0]);
     assert.ok(main(scene, "body-0"), layout);
     assert.ok(scene.elements.every((element) => [element.x, element.y, element.w, element.h].every(Number.isFinite)));
+  }
+});
+
+const LONG = "Pengguna membuka aplikasi lalu memilih menu transaksi, mengisi nominal beserta kategori, dan menyimpan data ke perangkat; sistem kemudian memeriksa kelengkapan isian serta menampilkan ringkasan saldo di beranda.";
+const figure = (points: string[], title = "Activity Diagram Login") => slide("figure", { title, body: ["Gambar 3.2 Activity diagram login", ...points], art: image(1.2) });
+
+test("gambar dengan tiga kartu tetap di dalam slide di semua template", () => {
+  for (const template of KIT_TEMPLATES) for (const points of [["Admin login.", "Admin memilih menu data.", "Sistem menyimpan data."], CARDS, [LONG, LONG, LONG]]) for (const title of ["Activity Diagram Login", LONG.slice(0, 85)]) {
+    const item = figure(points, title);
+    const scene = sceneFor(deckOf(template, [item]), 0, item);
+    const boxes = (["body-1", "body-2", "body-3"] as const).map((target) => groupBounds(scene.elements, target)!);
+    for (const [i, box] of boxes.entries()) {
+      assert.ok(box && box.y + box.h <= 7.3 && box.x + box.w <= 13.34, `${template.id}: kartu ${i + 1} keluar slide (${(box.y + box.h).toFixed(2)})`);
+      assert.ok(!overlap(box, main(scene, "art")), `${template.id}: kartu ${i + 1} menimpa gambar`);
+      // Selotip hiasan boleh menyentuh tepi kartu sebelumnya; teksnya tidak boleh tertutup.
+      if (i) for (const element of members(scene, `body-${i}` as SlideEditTarget)) if (element.type === "text") assert.ok(!overlap(inked(element), box), `${template.id}: kartu ${i + 1} menimpa teks kartu sebelumnya`);
+    }
+  }
+});
+
+test("penjelasan gambar yang terlalu panjang dipecah ke slide berikutnya tanpa kehilangan teks", () => {
+  for (const template of KIT_TEMPLATES) {
+    const crowded = figure([LONG, LONG, LONG]), short = figure(["Admin login.", "Sistem menyimpan data."]), locked = { ...figure([LONG, LONG, LONG]), locked: true };
+    const deck = deckOf(template, [crowded, short, locked]);
+    const out = splitCrowdedFigures(deck, 20, () => false);
+    assert.equal(out.length, 4, template.id);
+    assert.deepEqual(out[0].body, ["Gambar 3.2 Activity diagram login"]);
+    assert.equal(out[0].art?.fileId, "gambar-1");
+    assert.deepEqual(out[1].body, [LONG, LONG, LONG]);
+    assert.equal(out[2], short);
+    assert.equal(out[3], locked, "slide terkunci tidak disentuh");
+    assert.ok(deckSchema.safeParse({ ...deck, slides: out }).success);
+    const scene = sceneFor({ ...deck, slides: out }, 1);
+    for (const element of scene.elements) if (element.type === "text" && element.editKey?.startsWith("body")) assert.ok(element.fontSize >= MIN_BODY_PT, `${template.id}: ${element.fontSize} pt`);
+    assert.equal(splitCrowdedFigures(deck, 3, () => false).length, 3, "batas jumlah slide dipatuhi");
+    assert.equal(splitCrowdedFigures(deck, 20, () => true).length, 3, "slide yang tidak diubah dibiarkan");
   }
 });
